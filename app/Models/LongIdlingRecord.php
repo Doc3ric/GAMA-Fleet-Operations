@@ -11,11 +11,14 @@ class LongIdlingRecord extends Model
 {
     protected $fillable = [
         'report_id',
+        'telemetry_event_id',
         'device_name',
         'driver_name',
         'imei',
         'model',
         'state',
+        'event_date',
+        'event_end_date',
         'start_time',
         'end_time',
         'stay_time',
@@ -33,11 +36,59 @@ class LongIdlingRecord extends Model
         'longitude' => 'float',
         'sort_order' => 'integer',
         'images' => 'array',
+        'event_date' => 'date',
+        'event_end_date' => 'date',
     ];
 
     public function report(): BelongsTo
     {
         return $this->belongsTo(Report::class);
+    }
+
+    public function telemetryEvent(): BelongsTo
+    {
+        return $this->belongsTo(TelemetryEvent::class);
+    }
+
+    public function reportingEventDate(): ?Carbon
+    {
+        return $this->telemetryEvent?->reportingStartTime()?->startOfDay()
+            ?? $this->event_date
+            ?? $this->report?->report_date;
+    }
+
+    public function reportingEventEndDate(): ?Carbon
+    {
+        return $this->telemetryEvent?->reportingEndTime()?->startOfDay() ?? $this->event_end_date;
+    }
+
+    public function reportingStartTimeLabel(): ?string
+    {
+        if ($this->telemetryEvent?->reportingStartTime()) {
+            return $this->telemetryEvent->reportingStartTime()->format('g:i A');
+        }
+
+        return $this->start_time === null ? null : Carbon::parse($this->start_time)->format('g:i A');
+    }
+
+    public function reportingEndTimeLabel(): ?string
+    {
+        if ($this->telemetryEvent?->reportingEndTime()) {
+            return $this->telemetryEvent->reportingEndTime()->format('g:i A');
+        }
+
+        return $this->end_time === null ? null : Carbon::parse($this->end_time)->format('g:i A');
+    }
+
+    public function reportingStayTime(): ?string
+    {
+        if ($this->telemetryEvent && ! $this->telemetryEvent->is_ongoing) {
+            $seconds = max(0, $this->telemetryEvent->duration_seconds);
+
+            return sprintf('%02d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60);
+        }
+
+        return $this->stay_time;
     }
 
     /**

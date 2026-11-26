@@ -6,11 +6,14 @@ namespace Tests\Feature;
 
 use App\Livewire\IdlingParkingMonitor;
 use App\Models\Device;
+use App\Models\LongIdlingRecord;
+use App\Models\Report;
 use App\Models\TelemetryEvent;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Services\IdlingParkingDetectionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -182,6 +185,40 @@ class IdlingParkingDetectionTest extends TestCase
             ->where('duration_seconds', '>=', 1200)
             ->exists();
         $this->assertTrue($hasParking);
+
+        $secondRun = $service->reconstructFromHistoricalTrack(
+            imei: $device->imei,
+            trackPoints: $trackPoints,
+            vehicleId: $vehicle->id,
+            deviceId: $device->id
+        );
+
+        $this->assertSame(0, $secondRun['created_count']);
+        $this->assertSame([], $secondRun['events']);
+    }
+
+    public function test_reconstruction_uses_the_next_state_point_to_close_a_short_gps_gap(): void
+    {
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $points = [
+            ['lat' => 8.48123, 'lng' => 124.65123, 'gps_time' => '2026-11-20 07:06:10', 'speed' => 0, 'acc_status' => 'OFF'],
+            ['lat' => 8.48123, 'lng' => 124.65123, 'gps_time' => '2026-11-20 08:40:51', 'speed' => 0, 'acc_status' => 'OFF'],
+            ['lat' => 8.48123, 'lng' => 124.65123, 'gps_time' => '2026-11-20 08:41:53', 'speed' => 0, 'acc_status' => 'ON'],
+        ];
+        $detector = app(IdlingParkingDetectionService::class);
+
+        $detector->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
+
+        $event = TelemetryEvent::where('vehicle_id', $vehicle->id)->where('event_type', TelemetryEvent::TYPE_PARKING)->firstOrFail();
+        $this->assertSame('2026-11-20 08:41:53', $event->end_time->format('Y-m-d H:i:s'));
+        $this->assertSame(5743, $event->duration_seconds);
+
+        $event->update(['end_time' => '2026-11-20 08:40:51', 'duration_seconds' => 5681]);
+        $detector->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
+
+        $this->assertSame('2026-11-20 08:41:53', $event->fresh()->end_time->format('Y-m-d H:i:s'));
+        $this->assertSame(5743, $event->fresh()->duration_seconds);
     }
 
     public function test_livewire_component_filters_and_resolves_events(): void
@@ -228,5 +265,354 @@ class IdlingParkingDetectionTest extends TestCase
             ->call('closeOngoingEvent', $ongoingIdling->id);
 
         $this->assertFalse($ongoingIdling->fresh()->is_ongoing);
+    }
+
+    public function test_report_summaries_and_csv_follow_the_same_filters(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        $vehicle = Vehicle::factory()->create(['equipment_code' => 'UNIT-101', 'operator_driver' => '=2+2']);
+        $otherVehicle = Vehicle::factory()->create(['equipment_code' => 'UNIT-202']);
+
+        foreach ([
+            [$vehicle, TelemetryEvent::TYPE_IDLING, 1800, TelemetryEvent::QUALITY_GOOD],
+            [$vehicle, TelemetryEvent::TYPE_PARKING, 3600, TelemetryEvent::QUALITY_GOOD],
+            [$otherVehicle, TelemetryEvent::TYPE_IDLING, 7200, TelemetryEvent::QUALITY_STALE],
+        ] as [$eventVehicle, $type, $seconds, $quality]) {
+            TelemetryEvent::create([
+                'vehicle_id' => $eventVehicle->id,
+                'imei' => '865000000000077',
+                'event_type' => $type,
+                'start_time' => now()->subHours(2),
+                'end_time' => now()->subHour(),
+                'duration_seconds' => $seconds,
+                'is_ongoing' => false,
+                'data_quality' => $quality,
+                'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+            ]);
+        }
+
+        $report = Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->set('search', 'UNIT-101')
+            ->set('eventType', TelemetryEvent::TYPE_IDLING);
+
+        $this->assertSame(1, $report->viewData('stats')['total_idling_events']);
+        $this->assertSame(0, $report->viewData('stats')['total_parking_events']);
+        $this->assertSame(0.5, $report->viewData('stats')['total_idling_hours']);
+        $this->assertSame(1, $report->viewData('events')->total());
+
+        $report->call('exportCsv')->assertFileDownloaded('idling-parking-events-2026-11-24-2026-11-24.csv');
+        $csv = base64_decode($report->effects['download']['content']);
+        $this->assertStringContainsString('UNIT-101', $csv);
+        $this->assertStringContainsString("'=2+2", $csv);
+        $this->assertStringNotContainsString('UNIT-202', $csv);
+        $this->assertStringNotContainsString('Parked (Engine OFF)', $csv);
+
+        $report->set('dataQuality', TelemetryEvent::QUALITY_STALE);
+        $this->assertSame(0, $report->viewData('events')->total());
+        $this->assertSame(0, $report->viewData('stats')['total_idling_events']);
+    }
+
+    public function test_custom_date_range_corrects_reversed_dates(): void
+    {
+        $report = Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->set('startDate', '2026-11-27');
+
+        $report->assertSet('datePreset', 'custom')
+            ->assertSet('endDate', '2026-11-27')
+            ->set('endDate', '2026-11-20')
+            ->assertSet('startDate', '2026-11-20');
+    }
+
+    public function test_today_filter_uses_philippine_calendar_date(): void
+    {
+        $this->travelTo('2026-11-19 18:00:00');
+
+        Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->call('setDateRange', 'today')
+            ->assertSet('startDate', '2026-11-20')
+            ->assertSet('endDate', '2026-11-20')
+            ->call('setDateRange', 'yesterday')
+            ->assertSet('startDate', '2026-11-19');
+    }
+
+    public function test_event_location_name_is_saved_searchable_and_exported(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        Http::preventStrayRequests();
+        Http::fake([
+            'photon.komoot.io/reverse/*' => Http::response([
+                'features' => [[
+                    'geometry' => ['coordinates' => [124.65123, 8.48123]],
+                    'properties' => ['name' => 'Gaisano City', 'city' => 'Cagayan de Oro'],
+                ]],
+            ]),
+        ]);
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subMinutes(30),
+            'end_time' => now()->subMinutes(10),
+            'duration_seconds' => 1200,
+            'is_ongoing' => false,
+            'latitude' => 8.48123,
+            'longitude' => 124.65123,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+
+        $report = Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->assertSee('Place name unavailable')
+            ->call('resolveEventLocation', $event->id)
+            ->assertSee('Gaisano City, Cagayan de Oro')
+            ->set('search', 'Gaisano City');
+
+        $this->assertSame('Gaisano City, Cagayan de Oro', $event->fresh()->address);
+        $this->assertSame(1, $report->viewData('events')->total());
+
+        $report->call('exportCsv')->assertFileDownloaded();
+        $this->assertStringContainsString('Gaisano City, Cagayan de Oro', base64_decode($report->effects['download']['content']));
+        Http::assertSentCount(1);
+    }
+
+    public function test_location_lookup_requires_a_valid_gps_fix(): void
+    {
+        Http::preventStrayRequests();
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_PARKING,
+            'start_time' => now()->subMinutes(30),
+            'duration_seconds' => 0,
+            'is_ongoing' => true,
+            'source' => TelemetryEvent::SOURCE_LIVE_SYNC,
+        ]);
+
+        Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->call('resolveEventLocation', $event->id)
+            ->assertSet('errorMessage', 'This event has no valid GPS fix to identify a place.');
+
+        $this->assertNull($event->fresh()->address);
+        Http::assertNothingSent();
+    }
+
+    public function test_operator_can_name_an_event_when_geocoding_is_unavailable(): void
+    {
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_PARKING,
+            'start_time' => now()->subMinutes(30),
+            'duration_seconds' => 0,
+            'is_ongoing' => true,
+            'source' => TelemetryEvent::SOURCE_LIVE_SYNC,
+        ]);
+
+        $report = Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->call('viewEvent', $event->id)
+            ->set('locationName', '   ')
+            ->call('saveEventLocation')
+            ->assertHasErrors(['locationName' => 'required']);
+
+        $this->assertNull($event->fresh()->address);
+
+        $report->set('locationName', ' North Depot Gate ')
+            ->call('saveEventLocation')
+            ->assertHasNoErrors()
+            ->assertSee('North Depot Gate');
+
+        $this->assertSame('North Depot Gate', $event->fresh()->address);
+    }
+
+    public function test_location_lookup_failure_keeps_the_event_available_for_manual_naming(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        Http::preventStrayRequests();
+        Http::fake(['photon.komoot.io/reverse/*' => Http::response(['features' => []])]);
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subMinutes(30),
+            'duration_seconds' => 0,
+            'is_ongoing' => true,
+            'latitude' => 8.48123,
+            'longitude' => 124.65123,
+            'source' => TelemetryEvent::SOURCE_LIVE_SYNC,
+        ]);
+
+        Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
+            ->call('resolveEventLocation', $event->id)
+            ->assertSet('errorMessage', 'No place name was found for this GPS fix. You can still open it on the map.')
+            ->assertSee('Place name unavailable');
+
+        $this->assertNull($event->fresh()->address);
+    }
+
+    public function test_idling_event_can_be_added_to_a_supervisor_report_with_gps_evidence(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        $vehicle = Vehicle::factory()->create(['equipment_code' => 'UNIT-101', 'operator_driver' => 'Current Driver']);
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id, 'imei' => '865000000000077', 'device_name' => 'GPS-101']);
+        $event = TelemetryEvent::create([
+            'vehicle_id' => $vehicle->id,
+            'device_id' => $device->id,
+            'imei' => $device->imei,
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => '2026-11-24 09:00:00',
+            'end_time' => '2026-11-24 09:30:00',
+            'duration_seconds' => 1800,
+            'is_ongoing' => false,
+            'latitude' => 8.48123,
+            'longitude' => 124.65123,
+            'address' => 'North Depot Gate',
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+
+        $this->actingAs($this->user)->get(route('idling-parking.reports.create', $event))
+            ->assertOk()
+            ->assertSee('UNIT-101')
+            ->assertSee('North Depot Gate')
+            ->assertSee('Create Long Idling &amp; Parked Report', false);
+
+        $response = $this->post(route('idling-parking.reports.store', $event), [
+            'driver_name' => 'Driver On Shift',
+            'location_name' => 'North Depot Gate',
+            'observation' => 'Engine remained on while parked outside the assigned stop.',
+            'requested_action' => 'Please verify the route assignment.',
+        ]);
+
+        $report = Report::where('report_type', 'idling_parking')->firstOrFail();
+        $response->assertRedirect(route('reports.show', $report));
+        $this->assertSame('draft', $report->status);
+        $this->assertSame($this->user->id, $report->created_by);
+        $this->assertDatabaseHas('long_idling_records', [
+            'report_id' => $report->id,
+            'telemetry_event_id' => $event->id,
+            'driver_name' => 'Driver On Shift',
+            'state' => 'Idling',
+            'start_time' => '17:00:00',
+            'end_time' => '17:30:00',
+            'stay_time' => '00:30:00',
+            'address' => 'North Depot Gate',
+        ]);
+        $record = LongIdlingRecord::where('telemetry_event_id', $event->id)->firstOrFail();
+        $this->assertStringContainsString('Engine remained on', $record->remarks);
+        $this->assertStringContainsString('Please verify', $record->remarks);
+
+        $this->get(route('reports.index'))->assertSee('Idling &amp; Parking Incident', false);
+        $this->get(route('reports.show', $report))
+            ->assertSee('Idling &amp; Parking Incident', false)
+            ->assertSee('Driver On Shift')
+            ->assertSee('Mark Complete')
+            ->assertSee('PDF');
+        $this->get(route('reports.generatePdf', $report))->assertOk()->assertHeader('content-disposition', 'attachment; filename=Idling-Parking-Incident-Report-2026-11-24.pdf');
+        $this->post(route('reports.importData', $report), [])->assertNotFound();
+    }
+
+    public function test_parking_event_reuses_the_daily_incident_report_without_duplicate_records(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_PARKING,
+            'start_time' => now()->subHour(),
+            'end_time' => now(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+        $secondEvent = TelemetryEvent::create([
+            'imei' => '865000000000088',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subHours(2),
+            'end_time' => now()->subHour(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+        $details = [
+            'driver_name' => 'Driver On Shift',
+            'observation' => 'Vehicle stopped away from its scheduled destination.',
+        ];
+
+        $this->actingAs($this->user)->post(route('idling-parking.reports.store', $event), $details)->assertRedirect();
+        $this->post(route('idling-parking.reports.store', $event), $details)->assertRedirect();
+        $this->post(route('idling-parking.reports.store', $secondEvent), $details)->assertRedirect();
+
+        $this->assertSame(1, Report::where('report_type', 'idling_parking')->count());
+        $this->assertSame(1, LongIdlingRecord::where('telemetry_event_id', $event->id)->count());
+        $this->assertSame(2, LongIdlingRecord::count());
+        $this->assertSame('Parking', LongIdlingRecord::where('telemetry_event_id', $event->id)->value('state'));
+    }
+
+    public function test_supervisor_report_requires_a_driver_and_observation(): void
+    {
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subHour(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => true,
+            'source' => TelemetryEvent::SOURCE_LIVE_SYNC,
+        ]);
+
+        $this->actingAs($this->user)->post(route('idling-parking.reports.store', $event), [])
+            ->assertSessionHasErrors(['driver_name', 'observation']);
+
+        $this->assertSame(0, Report::count());
+    }
+
+    public function test_movement_event_cannot_be_reported_as_an_idling_or_parking_incident(): void
+    {
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_MOVING,
+            'start_time' => now()->subHour(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_LIVE_SYNC,
+        ]);
+
+        $this->actingAs($this->user)->get(route('idling-parking.reports.create', $event))->assertNotFound();
+        $this->post(route('idling-parking.reports.store', $event), ['driver_name' => 'Test', 'observation' => 'A possible issue requiring review.'])->assertNotFound();
+        $this->assertSame(0, Report::count());
+    }
+
+    public function test_completed_incident_report_is_not_changed_by_another_event(): void
+    {
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subHour(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+        $report = Report::create([
+            'report_type' => 'idling_parking',
+            'report_date' => $event->start_time->toDateString(),
+            'status' => 'completed',
+            'created_by' => $this->user->id,
+        ]);
+
+        $this->actingAs($this->user)->post(route('idling-parking.reports.store', $event), [
+            'driver_name' => 'Driver On Shift',
+            'observation' => 'The engine remained on for an unexpected stop.',
+        ])->assertSessionHasErrors(['report']);
+
+        $this->assertSame('completed', $report->fresh()->status);
+        $this->assertSame(0, $report->longIdlingRecords()->count());
+    }
+
+    public function test_guest_cannot_create_a_supervisor_report(): void
+    {
+        $event = TelemetryEvent::create([
+            'imei' => '865000000000077',
+            'event_type' => TelemetryEvent::TYPE_IDLING,
+            'start_time' => now()->subHour(),
+            'duration_seconds' => 3600,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+
+        $this->get(route('idling-parking.reports.create', $event))->assertRedirect(route('login'));
+        $this->post(route('idling-parking.reports.store', $event), [])->assertRedirect(route('login'));
+        $this->assertSame(0, Report::count());
     }
 }

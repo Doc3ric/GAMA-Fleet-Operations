@@ -31,20 +31,23 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
             $query->orderBy('sort_order')->orderBy('id');
         }
 
-        return $query->get()->map(fn ($r, $i) => [
+        return $query->with('telemetryEvent')->get()->map(fn ($r, $i) => [
             'no' => $i + 1,
+            'date' => ($this->report->report_type === 'idling_parking' ? $r->reportingEventDate() : ($r->event_date ?? $this->report->report_date))?->format('Y-m-d'),
+            'end_date' => ($this->report->report_type === 'idling_parking' ? $r->reportingEventEndDate() : $r->event_end_date)?->format('Y-m-d'),
             'device_name' => $r->device_name,
             'driver_name' => $r->driver_name,
             'imei' => $r->imei,
             'model' => $r->model,
             'state' => $r->state,
-            'start_time' => $r->start_time,
-            'end_time' => $r->end_time,
-            'stay_time' => $r->stay_time,
+            'start_time' => $this->report->report_type === 'idling_parking' ? $r->reportingStartTimeLabel() : $r->start_time,
+            'end_time' => $this->report->report_type === 'idling_parking' ? $r->reportingEndTimeLabel() : $r->end_time,
+            'stay_time' => $this->report->report_type === 'idling_parking' ? $r->reportingStayTime() : $r->stay_time,
             'latitude' => $r->latitude,
             'longitude' => $r->longitude,
             'address' => $r->address,
             'remarks' => $r->remarks,
+            'image_count' => count($r->getAllImages()),
         ]);
     }
 
@@ -52,6 +55,8 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
     {
         return [
             '#',
+            'Date',
+            'End Date',
             'Device Name',
             'Driver Name',
             'IMEI',
@@ -64,6 +69,7 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
             'Longitude',
             'Address',
             'Remarks',
+            'Images',
         ];
     }
 
@@ -81,23 +87,32 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
     {
         return [
             'A' => 5,
-            'B' => 25,
-            'C' => 25,
-            'D' => 20,
-            'E' => 16,
-            'F' => 14,
-            'G' => 12,
-            'H' => 12,
+            'B' => 14,
+            'C' => 14,
+            'D' => 25,
+            'E' => 25,
+            'F' => 20,
+            'G' => 16,
+            'H' => 14,
             'I' => 12,
-            'J' => 14,
-            'K' => 14,
-            'L' => 40,
-            'M' => 30,
+            'J' => 12,
+            'K' => 12,
+            'L' => 14,
+            'M' => 14,
+            'N' => 40,
+            'O' => 30,
+            'P' => 10,
         ];
     }
 
     public function title(): string
     {
-        return 'Long Idling '.$this->report->report_date->format('Y-m-d');
+        $title = ($this->report->report_type === 'idling_parking' ? 'GPS Incidents ' : 'Long Idling ').$this->report->report_date->format('Y-m-d');
+
+        if ($this->report->end_date && ! $this->report->end_date->isSameDay($this->report->report_date)) {
+            return 'GPS '.$this->report->report_date->format('Y-m-d').' to '.$this->report->end_date->format('m-d');
+        }
+
+        return $title;
     }
 }

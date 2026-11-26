@@ -1,6 +1,6 @@
 <x-app-layout>
-    @section('page-title', 'Long Idling Report - ' . $report->report_date->format('F j, Y'))
-    @section('breadcrumb', 'Fleet Reports / Long Idling / ' . $report->report_date->format('M j, Y'))
+    @section('page-title', $report->report_type_label . ' Report - ' . $report->report_date->format('F j, Y') . ($report->end_date && !$report->end_date->isSameDay($report->report_date) ? ' to ' . $report->end_date->format('F j, Y') : ''))
+    @section('breadcrumb', 'Fleet Reports / ' . $report->report_type_label . ' / ' . $report->report_date->format('M j, Y'))
 
     <div class="space-y-4" x-data="{ showImportModal: false }" @open-import-modal.window="showImportModal = true">
 
@@ -36,7 +36,7 @@
                     </div>
                     <div>
                         <div class="flex items-center gap-2 flex-wrap">
-                            <h2 class="text-xl font-black text-slate-900 tracking-tight">{{ $report->report_date->format('F j, Y') }}</h2>
+                            <h2 class="text-xl font-black text-slate-900 tracking-tight">{{ $report->report_date->format('F j, Y') }}@if($report->end_date && !$report->end_date->isSameDay($report->report_date)) – {{ $report->end_date->format('F j, Y') }}@endif</h2>
                             @if($report->isCompleted())
                                 <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
                                     <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
@@ -52,7 +52,7 @@
                             </span>
                         </div>
                         <p class="text-xs text-slate-500 mt-0.5">
-                            Daily Long Idling Monitoring Report
+                            {{ $report->report_type_label }} Report
                             @if($report->remarks)
                                 &bull; <span class="italic text-slate-600">{{ $report->remarks }}</span>
                             @endif
@@ -61,8 +61,12 @@
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
+                    @if($report->report_type === 'idling_parking' && $report->isDraft() && $report->created_by === auth()->id())
+                        <a href="{{ route('idling-parking.reports.builder', ['date' => $report->report_date->format('Y-m-d'), 'end_date' => $report->end_date?->format('Y-m-d') ?? $report->report_date->format('Y-m-d')]) }}" class="inline-flex items-center rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Edit report events</a>
+                    @endif
                     {{-- Multi-Date Explorer --}}
-                    <a href="{{ route('reports.range', ['start_date' => $report->report_date->subDays(2)->format('Y-m-d'), 'end_date' => $report->report_date->format('Y-m-d')]) }}"
+                    @if($report->report_type === 'long_idling')
+                    <a href="{{ route('reports.range', ['start_date' => $report->report_date->copy()->subDays(2)->format('Y-m-d'), 'end_date' => $report->report_date->format('Y-m-d')]) }}"
                        class="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3.5 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 transition-colors shadow-2xs"
                        title="View multiple dates together in Long Idling Multi-Date Explorer">
                         <svg class="h-3.5 w-3.5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -70,13 +74,16 @@
                         </svg>
                         Multi-Date Explorer
                     </a>
+                    @endif
 
                     {{-- Edit --}}
+                    @if($report->report_type === 'long_idling')
                     <a href="{{ route('reports.edit', $report) }}"
                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors shadow-2xs">
                         <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" /></svg>
                         Edit
                     </a>
+                    @endif
 
                     {{-- Mark Complete / Draft --}}
                     @if($report->isDraft())
@@ -162,19 +169,68 @@
                     </a>
 
                     {{-- Import Data --}}
+                    @if($report->report_type === 'long_idling')
                     <button type="button" @click="showImportModal = true"
                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer shadow-2xs">
                         <svg class="h-3.5 w-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" /></svg>
                         Import Data
                     </button>
+                    @endif
                 </div>
             </div>
         </div>
 
-        {{-- Livewire Spreadsheet Table --}}
-        @livewire('long-idling-table', ['reportId' => $report->id])
+        @if($report->report_type === 'idling_parking')
+            <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div class="border-b border-slate-100 px-5 py-4">
+                    <h3 class="font-bold text-slate-900">Recorded idling and parking events</h3>
+                    <p class="text-xs text-slate-500">Each row represents one GPS event selected for supervisor review.</p>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-[1050px] w-full text-left text-xs">
+                        <thead class="bg-slate-50 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                            <tr>
+                                <th class="px-4 py-3">Device</th><th class="px-4 py-3">Date</th><th class="px-4 py-3">Driver</th>
+                                <th class="px-4 py-3">State</th><th class="px-4 py-3">Start</th><th class="px-4 py-3">End</th>
+                                <th class="px-4 py-3">Stay time</th><th class="px-4 py-3">Address</th><th class="px-4 py-3">Evidence</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            @forelse($report->longIdlingRecords as $record)
+                                <tr class="align-top">
+                                    <td class="px-4 py-3 font-semibold text-slate-800">{{ $record->device_name }}</td>
+                                    <td class="px-4 py-3 whitespace-nowrap">{{ ($report->report_type === 'idling_parking' ? $record->reportingEventDate() : $record->event_date ?? $report->report_date)?->format('M j, Y') }}</td>
+                                    <td class="px-4 py-3">{{ $record->driver_name ?: '—' }}</td>
+                                    <td class="px-4 py-3">{{ $record->state ?: '—' }}</td>
+                                    <td class="px-4 py-3 font-mono">{{ $record->reportingStartTimeLabel() ?? '—' }}</td>
+                                    <td class="px-4 py-3 font-mono">{{ $record->reportingEndTimeLabel() ?? 'Ongoing' }}@if($record->reportingEventEndDate() && !$record->reportingEventEndDate()->isSameDay($record->reportingEventDate()))<span class="block text-[10px] text-slate-500">{{ $record->reportingEventEndDate()->format('M j, Y') }}</span>@endif</td>
+                                    <td class="px-4 py-3 font-mono font-bold">{{ $record->reportingStayTime() ?: '—' }}</td>
+                                    <td class="px-4 py-3">{{ $record->address ?: 'Location not named' }}</td>
+                                    <td class="px-4 py-3">{{ count($record->getAllImages()) }} image(s)</td>
+                                </tr>
+                                @if($record->remarks || $record->getAllImageUrls())
+                                    <tr class="bg-slate-50/70">
+                                        <td colspan="9" class="px-4 pb-4 pt-2">
+                                            @if($record->remarks)<div class="whitespace-pre-line text-slate-700">{{ $record->remarks }}</div>@endif
+                                            @foreach($record->getAllImageUrls() as $imageUrl)
+                                                <a href="{{ $imageUrl }}" target="_blank" rel="noopener noreferrer" class="mt-2 mr-2 inline-block"><img src="{{ $imageUrl }}" alt="Event evidence" class="h-20 w-20 rounded-lg border border-slate-200 object-cover"></a>
+                                            @endforeach
+                                        </td>
+                                    </tr>
+                                @endif
+                            @empty
+                                <tr><td colspan="9" class="px-4 py-10 text-center text-slate-500">No events have been added to this report.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        @else
+            @livewire('long-idling-table', ['reportId' => $report->id])
+        @endif
 
         {{-- Import Modal --}}
+        @if($report->report_type === 'long_idling')
         <div x-show="showImportModal"
              x-transition:enter="transition ease-out duration-200"
              x-transition:enter-start="opacity-0"
@@ -279,6 +335,7 @@
                 </form>
             </div>
         </div>
+        @endif
 
     </div>
 </x-app-layout>

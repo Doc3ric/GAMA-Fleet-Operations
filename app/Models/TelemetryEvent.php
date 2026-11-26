@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -74,6 +75,26 @@ class TelemetryEvent extends Model
         return $this->belongsTo(Device::class, 'device_id');
     }
 
+    public function reportingStartTime(): ?Carbon
+    {
+        return $this->start_time?->copy()->setTimezone(config('fleet_reconciliation.reporting_timezone', 'Asia/Manila'));
+    }
+
+    public function reportingEndTime(): ?Carbon
+    {
+        return $this->end_time?->copy()->setTimezone(config('fleet_reconciliation.reporting_timezone', 'Asia/Manila'));
+    }
+
+    /** @param Builder<TelemetryEvent> $query */
+    public function scopeInReportingDateRange(Builder $query, string $startDate, string $endDate): void
+    {
+        $timezone = config('fleet_reconciliation.reporting_timezone', 'Asia/Manila');
+        $startUtc = Carbon::parse($startDate, $timezone)->startOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s');
+        $endUtc = Carbon::parse($endDate, $timezone)->endOfDay()->setTimezone('UTC')->format('Y-m-d H:i:s');
+
+        $query->whereBetween('start_time', [$startUtc, $endUtc]);
+    }
+
     /**
      * Scope for ongoing active events.
      *
@@ -138,7 +159,7 @@ class TelemetryEvent extends Model
 
         // If ongoing, dynamically compute duration from start_time until now
         if ($this->is_ongoing && $this->start_time) {
-            $seconds = max(0, (int) now()->diffInSeconds($this->start_time));
+            $seconds = max(0, (int) $this->start_time->diffInSeconds(now()));
         }
 
         if ($seconds < 60) {

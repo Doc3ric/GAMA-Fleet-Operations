@@ -68,6 +68,7 @@ return [
     ],
 
     // TrackSolid Pro API configuration
+    'reporting_timezone' => env('FLEET_REPORTING_TIMEZONE', 'Asia/Manila'),
     'tracksolid' => [
         'base_url' => env('TRACKSOLID_BASE_URL', 'https://sg-open.tracksolidpro.com/route/rest'),
         'app_key' => env('TRACKSOLID_APP_KEY', ''),

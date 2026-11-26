@@ -36,6 +36,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('reports/range', [ReportController::class, 'rangeView'])->name('reports.range');
     Route::match(['get', 'post'], 'reports-pdf/range', [ReportController::class, 'generateRangePdf'])->name('reports.generateRangePdf');
     Route::get('reports/template/download', [ReportController::class, 'downloadTemplate'])->name('reports.downloadTemplate');
+    Route::get('idling-parking/reports/create', [ReportController::class, 'createIncidentReport'])->name('idling-parking.reports.builder');
+    Route::get('idling-parking/events/{event}/report', [ReportController::class, 'createFromTelemetry'])->name('idling-parking.reports.create');
+    Route::post('idling-parking/events/{event}/report', [ReportController::class, 'storeFromTelemetry'])->name('idling-parking.reports.store');
     Route::resource('reports', ReportController::class);
     Route::patch('reports/{report}/complete', [ReportController::class, 'markComplete'])->name('reports.markComplete');
     Route::patch('reports/{report}/draft', [ReportController::class, 'markDraft'])->name('reports.markDraft');

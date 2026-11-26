@@ -8,13 +8,16 @@ use App\Http\Requests\StoreReportRequest;
 use App\Http\Requests\UpdateReportRequest;
 use App\Models\LongIdlingRecord;
 use App\Models\Report;
+use App\Models\TelemetryEvent;
 use App\Models\Vehicle;
 use App\Services\LongIdlingImportService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Maatwebsite\Excel\Facades\Excel;
 
@@ -23,7 +26,7 @@ class ReportController extends Controller
     public function index(Request $request): View
     {
         $query = Report::where('created_by', auth()->id())
-            ->where('report_type', 'long_idling')
+            ->whereIn('report_type', ['long_idling', 'idling_parking'])
             ->withCount('longIdlingRecords')
             ->orderByDesc('report_date');
 
@@ -50,6 +53,94 @@ class ReportController extends Controller
         $vehicles = Vehicle::with('device')->orderBy('equipment_code')->get();
 
         return view('reports.create', compact('previousReport', 'vehicles'));
+    }
+
+    public function createFromTelemetry(TelemetryEvent $event): View
+    {
+        abort_unless(in_array($event->event_type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true), 404);
+
+        return view('reports.create-from-telemetry', ['initialEventId' => $event->id]);
+    }
+
+    public function createIncidentReport(): View
+    {
+        return view('reports.create-from-telemetry', ['initialEventId' => null]);
+    }
+
+    public function storeFromTelemetry(Request $request, TelemetryEvent $event): RedirectResponse
+    {
+        abort_unless(in_array($event->event_type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true), 404);
+
+        $details = $request->validate([
+            'driver_name' => ['required', 'string', 'max:255'],
+            'location_name' => ['nullable', 'string', 'max:500'],
+            'observation' => ['required', 'string', 'min:10', 'max:1000'],
+            'requested_action' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $event->load(['vehicle.device', 'device']);
+        $device = $event->device ?? $event->vehicle?->device;
+        $duration = max(0, $event->duration_seconds);
+        $eventDate = $event->reportingStartTime()->toDateString();
+
+        [$report, $created] = DB::transaction(function () use ($event, $device, $details, $duration, $eventDate): array {
+            $report = Report::query()
+                ->where('report_type', 'idling_parking')
+                ->where('created_by', auth()->id())
+                ->whereDate('report_date', $eventDate)
+                ->first();
+
+            if ($report === null) {
+                $report = Report::create([
+                    'report_type' => 'idling_parking',
+                    'report_date' => $eventDate,
+                    'end_date' => $eventDate,
+                    'created_by' => auth()->id(),
+                    'status' => 'draft',
+                ]);
+            }
+
+            if ($report->isCompleted()) {
+                throw ValidationException::withMessages([
+                    'report' => 'This date’s incident report is completed. Reopen it as a draft before adding another event.',
+                ]);
+            }
+
+            $remarks = 'Observation: '.trim($details['observation']);
+            if (! empty($details['requested_action'])) {
+                $remarks .= "\nRequested action: ".trim($details['requested_action']);
+            }
+            $remarks .= "\nGPS source: ".str_replace('_', ' ', $event->source).'; quality: '.$event->data_quality.'.';
+            if ($event->is_ongoing) {
+                $remarks .= ' Event was ongoing when reported; duration reflects the last scan.';
+            }
+
+            $record = LongIdlingRecord::firstOrCreate(
+                ['report_id' => $report->id, 'telemetry_event_id' => $event->id],
+                [
+                    'device_name' => $device?->device_name ?: ($event->vehicle?->equipment_code ?: $event->imei),
+                    'driver_name' => trim($details['driver_name']),
+                    'imei' => $event->imei,
+                    'model' => $device?->model ?: ($event->vehicle?->model ?: 'Unspecified'),
+                    'state' => $event->event_type === TelemetryEvent::TYPE_IDLING ? 'Idling' : 'Parking',
+                    'event_date' => $eventDate,
+                    'event_end_date' => $event->is_ongoing ? null : $event->reportingEndTime()?->toDateString(),
+                    'start_time' => $event->reportingStartTime()->format('H:i:s'),
+                    'end_time' => $event->is_ongoing ? null : $event->reportingEndTime()?->format('H:i:s'),
+                    'stay_time' => sprintf('%02d:%02d:%02d', intdiv($duration, 3600), intdiv($duration % 3600, 60), $duration % 60),
+                    'latitude' => $event->latitude,
+                    'longitude' => $event->longitude,
+                    'address' => trim((string) ($details['location_name'] ?? '')) ?: null,
+                    'remarks' => $remarks,
+                    'sort_order' => ($report->longIdlingRecords()->max('sort_order') ?? -1) + 1,
+                ]
+            );
+
+            return [$report, $record->wasRecentlyCreated];
+        });
+
+        return redirect()->route('reports.show', $report)
+            ->with('success', $created ? 'Incident added to your draft report. Review it, then download the PDF for your supervisor.' : 'This GPS event is already in the report.');
     }
 
     public function store(StoreReportRequest $request): RedirectResponse
@@ -110,7 +201,7 @@ class ReportController extends Controller
     {
         $this->authorizeReport($report);
 
-        $report->load('longIdlingRecords');
+        $report->load('longIdlingRecords.telemetryEvent');
 
         return view('reports.show', compact('report'));
     }
@@ -319,13 +410,20 @@ class ReportController extends Controller
             $recordsQuery->orderBy('sort_order')->orderBy('id');
         }
 
-        $records = $recordsQuery->get();
+        $records = $recordsQuery->with('telemetryEvent')->get();
 
-        $dates = $records->map(fn ($r) => $r->report?->report_date)->filter()->unique()->sort();
+        $dates = $records->map(fn ($r) => $report?->report_type === 'idling_parking' ? $r->reportingEventDate() : ($r->event_date ?? $r->report?->report_date))->filter()->unique()->sort();
         $isDateRangeRequested = ($startDate && $endDate && $startDate !== $endDate);
-        $isMultiDate = $dates->count() > 1 || $isDateRangeRequested;
+        $hasReportDateRange = $report?->end_date && ! $report->end_date->isSameDay($report->report_date);
+        $isMultiDate = $dates->count() > 1 || $isDateRangeRequested || $hasReportDateRange;
 
-        if ($isDateRangeRequested) {
+        if ($hasReportDateRange && ! $isDateRangeRequested) {
+            $firstDate = $report->report_date;
+            $lastDate = $report->end_date;
+            $dateRangeLabel = $firstDate->format('M j, Y').' – '.$lastDate->format('M j, Y');
+            $dateRangeSubtitle = $firstDate->format('F j, Y').' &mdash; '.$lastDate->format('F j, Y');
+            $fileDatePrefix = $firstDate->format('Y-m-d').'-to-'.$lastDate->format('Y-m-d');
+        } elseif ($isDateRangeRequested) {
             $firstDate = Carbon::parse(min($startDate, $endDate));
             $lastDate = Carbon::parse(max($startDate, $endDate));
             $dateRangeLabel = $firstDate->format('M j, Y').' – '.$lastDate->format('M j, Y');
@@ -374,7 +472,7 @@ class ReportController extends Controller
             ->setOption('isHtml5ParserEnabled', true)
             ->setOption('isFontSubsettingEnabled', true);
 
-        $filename = 'Long-Idling-Report-'.$fileDatePrefix.$suffix.'.pdf';
+        $filename = ($reportModel->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDatePrefix.$suffix.'.pdf';
 
         return $pdf->download($filename);
     }
@@ -384,7 +482,11 @@ class ReportController extends Controller
         $this->authorizeReport($report);
 
         $sort = request()->query('sort');
-        $filename = 'Long-Idling-Report-'.$report->report_date->format('Y-m-d').'.xlsx';
+        $fileDates = $report->report_date->format('Y-m-d');
+        if ($report->end_date && ! $report->end_date->isSameDay($report->report_date)) {
+            $fileDates .= '-to-'.$report->end_date->format('Y-m-d');
+        }
+        $filename = ($report->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDates.'.xlsx';
 
         return Excel::download(new LongIdlingExport($report, $sort), $filename);
     }
@@ -397,6 +499,7 @@ class ReportController extends Controller
     public function importData(Request $request, Report $report, LongIdlingImportService $importService): RedirectResponse
     {
         $this->authorizeReport($report);
+        abort_unless($report->report_type === 'long_idling', 404);
 
         $request->validate([
             'file' => ['required', 'file', 'max:10240'],

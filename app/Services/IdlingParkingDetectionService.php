@@ -109,7 +109,7 @@ class IdlingParkingDetectionService
                 $transitioned++;
             } elseif ($ongoing->event_type === $currentState) {
                 // Same state: update duration and coordinates
-                $duration = max(0, (int) $now->diffInSeconds($ongoing->start_time));
+                $duration = max(0, (int) $ongoing->start_time->diffInSeconds($now));
                 $ongoing->updateQuietly([
                     'duration_seconds' => $duration,
                     'latitude' => $lat ?? $ongoing->latitude,
@@ -118,7 +118,7 @@ class IdlingParkingDetectionService
                 $updated++;
             } else {
                 // State changed: close old ongoing event and open new one
-                $duration = max(0, (int) $now->diffInSeconds($ongoing->start_time));
+                $duration = max(0, (int) $ongoing->start_time->diffInSeconds($now));
                 $ongoing->update([
                     'end_time' => $now,
                     'duration_seconds' => $duration,
@@ -192,7 +192,7 @@ class IdlingParkingDetectionService
                 $currentCluster[] = $pt;
             } else {
                 // Segment closed: process previous cluster
-                $event = $this->saveReconstructedSegment($imei, $currentClusterType, $currentCluster, $vehicleId, $deviceId);
+                $event = $this->saveReconstructedSegment($imei, $currentClusterType, $currentCluster, $vehicleId, $deviceId, (string) $pt['gps_time']);
                 if ($event) {
                     $events[] = $event;
                     $createdCount++;
@@ -229,7 +229,8 @@ class IdlingParkingDetectionService
         string $type,
         array $cluster,
         ?int $vehicleId = null,
-        ?int $deviceId = null
+        ?int $deviceId = null,
+        ?string $transitionTime = null
     ): ?TelemetryEvent {
         if (empty($cluster)) {
             return null;
@@ -244,6 +245,12 @@ class IdlingParkingDetectionService
         try {
             $start = Carbon::parse($startTimeStr);
             $end = Carbon::parse($endTimeStr);
+            if ($transitionTime !== null && in_array($type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true)) {
+                $transition = Carbon::parse($transitionTime);
+                if ($transition->greaterThan($end) && $end->diffInSeconds($transition) <= 300) {
+                    $end = $transition;
+                }
+            }
         } catch (Exception) {
             return null;
         }
@@ -262,7 +269,16 @@ class IdlingParkingDetectionService
             ->first();
 
         if ($existing) {
-            return $existing;
+            if ($existing->source === TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION
+                && $existing->event_type === $type
+                && $existing->end_time?->lessThan($end)) {
+                $existing->update([
+                    'end_time' => $end,
+                    'duration_seconds' => $duration,
+                ]);
+            }
+
+            return null;
         }
 
         return TelemetryEvent::create([

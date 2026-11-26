@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
-    <title>Long Idling Report - {{ $dateRangeLabel ?? $report->report_date->format('F j, Y') }}</title>
+    <title>{{ $report->report_type_label }} Report - {{ $dateRangeLabel ?? $report->report_date->format('F j, Y') }}</title>
     <style>
         * { box-sizing: border-box; }
         @page {
@@ -380,7 +380,8 @@
         $recordsWithImages = $report->longIdlingRecords->filter(fn($r) => !empty($getDiskImages($r)));
         $hasAnyImages = $recordsWithImages->isNotEmpty();
         $allHaveImages = $recordsWithImages->count() === $report->longIdlingRecords->count() && $report->longIdlingRecords->count() > 0;
-        $useCardLayout = $allHaveImages && $report->longIdlingRecords->count() <= 5;
+        $useCardLayout = $report->longIdlingRecords->count() <= 5
+            && ($allHaveImages || $report->report_type === 'idling_parking');
     @endphp
 
     {{-- Fixed Page Footer --}}
@@ -396,7 +397,7 @@
 
     {{-- Header --}}
     <div class="header">
-        <div class="report-title">Long Idling Report</div>
+        <div class="report-title">{{ $report->report_type_label }} Report</div>
         <div class="report-date">{{ $dateRangeSubtitle ?? $report->report_date->format('l, F j, Y') }}</div>
         @if(!empty($filterLabel))
         <div style="font-size: 8px; color: #dc2626; margin-top: 2px; font-weight: bold;">
@@ -417,7 +418,7 @@
                 <div class="summary-value">{{ $dateRangeLabel ?? $report->report_date->format('M j, Y') }}</div>
             </td>
             <td style="width: {{ $report->remarks ? '25%' : '33%' }};">
-                <div class="summary-label">Total Vehicles</div>
+                <div class="summary-label">{{ $report->report_type === 'idling_parking' ? 'GPS Events' : 'Total Vehicles' }}</div>
                 <div class="summary-value">{{ $report->longIdlingRecords->count() }}</div>
             </td>
             <td style="width: {{ $report->remarks ? '25%' : '34%' }};">
@@ -437,18 +438,18 @@
 
     @if($report->longIdlingRecords->isEmpty())
         <div style="padding: 20px; text-align: center; color: #64748b; font-size: 10px; border: 1px dashed #cbd5e1;">
-            No idling records found for this report.
+            No records found for this report.
         </div>
     @elseif($useCardLayout)
-        {{-- All records have screenshots & count <= 5: Direct Visual Card Layout --}}
+        {{-- Use readable event cards for short incident reports and illustrated reports. --}}
         @foreach($report->longIdlingRecords as $index => $record)
             <div class="record-block">
                 <div class="record-header">
-                    Record #{{ $index + 1 }} &mdash; {{ $record->device_name }}
+                    {{ $report->report_type === 'idling_parking' ? 'GPS Event' : 'Record' }} #{{ $index + 1 }} &mdash; {{ $record->device_name }}
                 </div>
                 <table class="record-table">
-                    @if(!empty($isMultiDate) && $record->report?->report_date)
-                    <tr><td>Date</td><td><strong>{{ $record->report->report_date->format('M j, Y') }}</strong></td></tr>
+                    @if($report->report_type === 'idling_parking' || !empty($isMultiDate))
+                    <tr><td>Date</td><td><strong>{{ ($report->report_type === 'idling_parking' ? $record->reportingEventDate() : ($record->event_date ?? $record->report?->report_date))?->format('M j, Y') ?? '-' }}</strong></td></tr>
                     @endif
                     <tr><td>Device Name</td><td>{{ $record->device_name ?: '-' }}</td></tr>
                     @if($record->driver_name)
@@ -459,13 +460,13 @@
                     @if($record->state)
                     <tr><td>State</td><td>{{ $record->state }}</td></tr>
                     @endif
-                    <tr><td>Start Time</td><td>{{ $record->start_time ?: '-' }}</td></tr>
-                    <tr><td>End Time</td><td>{{ $record->end_time ?: '-' }}</td></tr>
-                    <tr><td>Stay Time</td><td style="font-weight: bold; color: #1e40af;">{{ $record->stay_time ?: '-' }}</td></tr>
+                    <tr><td>Start Time</td><td>{{ $report->report_type === 'idling_parking' ? ($record->reportingStartTimeLabel() ?? '-') : ($record->start_time ?: '-') }}</td></tr>
+                    <tr><td>End Time</td><td>{{ $report->report_type === 'idling_parking' ? ($record->reportingEndTimeLabel() ?? 'Ongoing') : ($record->end_time ?: 'Ongoing') }}@if($record->reportingEventEndDate() && !$record->reportingEventEndDate()->isSameDay($record->reportingEventDate())) ({{ $record->reportingEventEndDate()->format('M j, Y') }})@endif</td></tr>
+                    <tr><td>Stay Time</td><td style="font-weight: bold; color: #1e40af;">{{ $report->report_type === 'idling_parking' ? ($record->reportingStayTime() ?: '-') : ($record->stay_time ?: '-') }}</td></tr>
                     <tr><td>Coordinates</td><td>{{ $record->coordinates ?: '-' }}</td></tr>
                     <tr><td>Address</td><td>{{ $record->address ?: '-' }}</td></tr>
                     @if($record->remarks)
-                    <tr><td>Remarks</td><td>{{ $record->remarks }}</td></tr>
+                    <tr><td>Remarks</td><td>{!! nl2br(e($record->remarks)) !!}</td></tr>
                     @endif
                 </table>
 
@@ -541,21 +542,21 @@
                     <tr>
                         <td class="text-center">{{ $index + 1 }}</td>
                         @if(!empty($isMultiDate))
-                        <td style="font-weight: bold; color: #475569;">{{ $record->report?->report_date?->format('M j, Y') ?? '-' }}</td>
+                        <td style="font-weight: bold; color: #475569;">{{ ($report->report_type === 'idling_parking' ? $record->reportingEventDate() : ($record->event_date ?? $record->report?->report_date))?->format('M j, Y') ?? '-' }}</td>
                         @endif
                         <td>
                             <strong>{{ $record->device_name ?: '-' }}</strong>
                             @if($record->remarks)
-                                <div class="row-remarks">{{ $record->remarks }}</div>
+                                <div class="row-remarks">{!! nl2br(e($record->remarks)) !!}</div>
                             @endif
                         </td>
                         <td>{{ $record->driver_name ?: '-' }}</td>
                         <td>{{ $record->imei ?: '-' }}</td>
                         <td>{{ $record->model ?: '-' }}</td>
                         <td>{{ $record->state ?: '-' }}</td>
-                        <td>{{ $record->start_time ?: '-' }}</td>
-                        <td>{{ $record->end_time ?: '-' }}</td>
-                        <td class="stay-time-cell">{{ $record->stay_time ?: '-' }}</td>
+                        <td>{{ $report->report_type === 'idling_parking' ? ($record->reportingStartTimeLabel() ?? '-') : ($record->start_time ?: '-') }}</td>
+                        <td>{{ $report->report_type === 'idling_parking' ? ($record->reportingEndTimeLabel() ?? 'Ongoing') : ($record->end_time ?: 'Ongoing') }}@if($record->reportingEventEndDate() && !$record->reportingEventEndDate()->isSameDay($record->reportingEventDate())) ({{ $record->reportingEventEndDate()->format('M j') }})@endif</td>
+                        <td class="stay-time-cell">{{ $report->report_type === 'idling_parking' ? ($record->reportingStayTime() ?: '-') : ($record->stay_time ?: '-') }}</td>
                         <td class="mono">{{ $record->coordinates ?: '-' }}</td>
                         <td>{{ $record->address ?: '-' }}</td>
                     </tr>
@@ -563,7 +564,7 @@
             </tbody>
         </table>
 
-        @if($hasAnyImages)
+        @if($hasAnyImages && !$useCardLayout)
             {{-- Visual Evidence Section for records with screenshots attached --}}
             <div class="section-break"></div>
             <div class="section-header">
@@ -585,8 +586,8 @@
                         @endif
                     </div>
                     <table class="record-table">
-                        @if(!empty($isMultiDate) && $record->report?->report_date)
-                        <tr><td>Date</td><td><strong>{{ $record->report->report_date->format('M j, Y') }}</strong></td></tr>
+                        @if($report->report_type === 'idling_parking' || !empty($isMultiDate))
+                        <tr><td>Date</td><td><strong>{{ ($report->report_type === 'idling_parking' ? $record->reportingEventDate() : ($record->event_date ?? $record->report?->report_date))?->format('M j, Y') ?? '-' }}</strong></td></tr>
                         @endif
                         <tr><td>Device Name</td><td>{{ $record->device_name ?: '-' }}</td></tr>
                         @if($record->driver_name)
@@ -597,9 +598,9 @@
                         @if($record->state)
                         <tr><td>State</td><td>{{ $record->state }}</td></tr>
                         @endif
-                        <tr><td>Start Time</td><td>{{ $record->start_time ?: '-' }}</td></tr>
-                        <tr><td>End Time</td><td>{{ $record->end_time ?: '-' }}</td></tr>
-                        <tr><td>Stay Time</td><td style="font-weight: bold; color: #1e40af;">{{ $record->stay_time ?: '-' }}</td></tr>
+                        <tr><td>Start Time</td><td>{{ $report->report_type === 'idling_parking' ? ($record->reportingStartTimeLabel() ?? '-') : ($record->start_time ?: '-') }}</td></tr>
+                        <tr><td>End Time</td><td>{{ $report->report_type === 'idling_parking' ? ($record->reportingEndTimeLabel() ?? 'Ongoing') : ($record->end_time ?: 'Ongoing') }}@if($record->reportingEventEndDate() && !$record->reportingEventEndDate()->isSameDay($record->reportingEventDate())) ({{ $record->reportingEventEndDate()->format('M j, Y') }})@endif</td></tr>
+                        <tr><td>Stay Time</td><td style="font-weight: bold; color: #1e40af;">{{ $report->report_type === 'idling_parking' ? ($record->reportingStayTime() ?: '-') : ($record->stay_time ?: '-') }}</td></tr>
                         <tr><td>Coordinates</td><td>{{ $record->coordinates ?: '-' }}</td></tr>
                         <tr><td>Address</td><td>{{ $record->address ?: '-' }}</td></tr>
                         @if($record->remarks)

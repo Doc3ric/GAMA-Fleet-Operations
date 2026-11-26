@@ -18,8 +18,9 @@ class UpdateReportRequest extends FormRequest
             'report_date' => [
                 'required',
                 'date',
+                ...($this->report->report_type === 'idling_parking' ? [Rule::in([$this->report->report_date->format('Y-m-d')])] : []),
                 Rule::unique('reports')->where(fn ($q) => $q
-                    ->where('report_type', 'long_idling')
+                    ->where('report_type', $this->report->report_type)
                     ->where('created_by', auth()->id())
                 )->ignore($this->report->id),
             ],
@@ -30,7 +31,7 @@ class UpdateReportRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'report_date.unique' => 'A Long Idling report already exists for this date.',
+            'report_date.unique' => 'A report of this type already exists for this date.',
         ];
     }
 }

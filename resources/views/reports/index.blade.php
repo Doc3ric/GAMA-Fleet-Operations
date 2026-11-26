@@ -1,14 +1,14 @@
 <x-app-layout>
-    @section('page-title', 'Long Idling Reports')
-    @section('breadcrumb', 'Fleet Reports / Long Idling')
+    @section('page-title', 'Fleet Reports')
+    @section('breadcrumb', 'Fleet Reports')
 
     <div class="space-y-5">
 
         {{-- Header bar --}}
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-                <h2 class="text-lg font-bold text-slate-800">Long Idling Reports</h2>
-                <p class="text-xs text-slate-500 mt-0.5">All your daily long idling monitoring reports</p>
+                <h2 class="text-lg font-bold text-slate-800">Fleet Reports</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Daily long idling reports and GPS incident reports</p>
             </div>
             <a href="{{ route('reports.range') }}"
                    class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors shadow-xs">
@@ -18,8 +18,9 @@
                 <a href="{{ route('reports.create') }}"
                class="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors shadow-sm">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-                New Report
+                New Long Idling Report
             </a>
+            <a href="{{ route('idling-parking.reports.builder') }}" class="inline-flex items-center rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700">Create Idling &amp; Parking Report</a>
         </div>
 
         {{-- Multi-Date Range Quick Explorer --}}
@@ -90,6 +91,7 @@
                 <thead class="bg-slate-50">
                     <tr>
                         <th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Report Date</th>
+                        <th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Type</th>
                         <th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Records</th>
                         <th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Status</th>
                         <th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Remarks</th>
@@ -101,11 +103,12 @@
                     @forelse($reports as $report)
                         <tr class="hover:bg-slate-50 transition-colors">
                             <td class="px-6 py-4 text-sm font-semibold text-slate-800">
-                                {{ $report->report_date->format('F j, Y') }}
+                                {{ $report->report_date->format('F j, Y') }}@if($report->end_date && !$report->end_date->isSameDay($report->report_date)) – {{ $report->end_date->format('F j, Y') }}@endif
                                 @if($report->report_date->isToday())
                                     <span class="ml-2 inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700">Today</span>
                                 @endif
                             </td>
+                            <td class="px-6 py-4 text-sm text-slate-600">{{ $report->report_type_label }}</td>
                             <td class="px-6 py-4 text-sm text-slate-600">{{ $report->long_idling_records_count }}</td>
                             <td class="px-6 py-4">
                                 @if($report->isCompleted())
@@ -147,7 +150,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="6" class="px-6 py-16 text-center">
+                            <td colspan="7" class="px-6 py-16 text-center">
                                 <div class="flex flex-col items-center gap-3">
                                     <svg class="h-12 w-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />

@@ -32,13 +32,19 @@
                 <h2 class="text-xl font-bold text-slate-800 dark:text-white tracking-tight">Idling & Parking Detection</h2>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
                     <span class="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                    Continuous Telematics Analysis
+                    Recorded GPS Events
                 </span>
             </div>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Automated stationary event tracking, ignition state verification, and duration audit logs</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Review recorded GPS intervals. Use Live Telematics Scan to update current events.</p>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+            <a href="{{ route('idling-parking.reports.builder') }}"
+               class="inline-flex items-center rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700">Create Long Idling &amp; Parked Report</a>
+            <button type="button" wire:click="exportCsv" wire:loading.attr="disabled" wire:target="exportCsv"
+                    class="inline-flex items-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 disabled:opacity-50 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
+                Export filtered CSV
+            </button>
             {{-- Live Fleet Scan --}}
             <button type="button"
                     wire:click="scanLiveFleet"
@@ -86,7 +92,7 @@
             </div>
             <div class="mt-2 flex items-baseline gap-1.5">
                 <span class="text-2xl font-black text-amber-600">{{ $stats['ongoing_idling'] }}</span>
-                <span class="text-xs text-slate-400">units right now</span>
+                <span class="text-xs text-slate-400">in selection</span>
             </div>
             <span class="text-[11px] text-slate-500 mt-1 block">Engine ON &bull; Stationary</span>
         </div>
@@ -99,24 +105,24 @@
             </div>
             <div class="mt-2 flex items-baseline gap-1.5">
                 <span class="text-2xl font-black text-blue-600">{{ $stats['ongoing_parking'] }}</span>
-                <span class="text-xs text-slate-400">units</span>
+                <span class="text-xs text-slate-400">in selection</span>
             </div>
-            <span class="text-[11px] text-slate-500 mt-1 block">Engine OFF &bull; Connected</span>
+            <span class="text-[11px] text-slate-500 mt-1 block">Engine OFF &bull; Recorded</span>
         </div>
 
         {{-- Total Idling Hours --}}
         <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Idling Time</span>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Recorded Idling Time</span>
             <div class="mt-2 flex items-baseline gap-1.5">
                 <span class="text-2xl font-black text-slate-900 dark:text-white">{{ $stats['total_idling_hours'] }}</span>
                 <span class="text-xs text-slate-400">Hours</span>
             </div>
-            <span class="text-[11px] text-slate-500 mt-1 block">{{ $stats['total_idling_events'] }} confirmed events</span>
+            <span class="text-[11px] text-slate-500 mt-1 block">{{ $stats['total_idling_events'] }} recorded events</span>
         </div>
 
         {{-- Total Parking Hours --}}
         <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Parked Time</span>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Recorded Parked Time</span>
             <div class="mt-2 flex items-baseline gap-1.5">
                 <span class="text-2xl font-black text-slate-900 dark:text-white">{{ $stats['total_parking_hours'] }}</span>
                 <span class="text-xs text-slate-400">Hours</span>
@@ -134,11 +140,12 @@
                 <span class="text-2xl font-black text-emerald-600">{{ $stats['ongoing_moving'] }}</span>
                 <span class="text-xs text-slate-400">in transit</span>
             </div>
-            <span class="text-[11px] text-slate-500 mt-1 block">&ge; 3.0 km/h</span>
+            <span class="text-[11px] text-slate-500 mt-1 block">&ge; 3.0 km/h &bull; In selection</span>
         </div>
     </div>
 
     {{-- Filters & Controls Panel --}}
+    <p class="text-xs text-slate-500 dark:text-slate-400">Summaries and CSV use the filters below. Dates select events by start time. Recorded durations for ongoing events update on each telematics scan.</p>
     <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3.5">
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
             {{-- Date Presets --}}
@@ -179,7 +186,7 @@
             <div class="lg:col-span-3">
                 <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Search Keyword</label>
                 <div class="relative">
-                    <input type="text" wire:model.live.debounce.300ms="search" placeholder="Filter equipment, plate, driver, IMEI..." class="w-full text-xs font-medium rounded-xl border-slate-200 bg-slate-50/50 pr-8 focus:bg-white focus:border-blue-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
+                    <input type="text" wire:model.live.debounce.300ms="search" placeholder="Search vehicle, driver, location, IMEI..." class="w-full text-xs font-medium rounded-xl border-slate-200 bg-slate-50/50 pr-8 focus:bg-white focus:border-blue-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
                     @if($search)
                         <button type="button" wire:click="$set('search', '')" class="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600">&times;</button>
                     @endif
@@ -246,7 +253,7 @@
                         <th class="py-3 px-4">Start Time</th>
                         <th class="py-3 px-4">End Time</th>
                         <th class="py-3 px-4">Duration</th>
-                        <th class="py-3 px-4">Location Coordinates</th>
+                        <th class="py-3 px-4">Location</th>
                         <th class="py-3 px-4">Source & Quality</th>
                         <th class="py-3 px-4 text-right">Actions</th>
                     </tr>
@@ -286,7 +293,7 @@
 
                             {{-- Start Time --}}
                             <td class="py-3 px-4 whitespace-nowrap font-mono text-slate-700 dark:text-slate-300">
-                                {{ $event->start_time ? $event->start_time->format('M d, Y h:i A') : 'N/A' }}
+                                {{ $event->reportingStartTime()?->format('M d, Y h:i A') ?? 'N/A' }}
                             </td>
 
                             {{-- End Time --}}
@@ -297,7 +304,7 @@
                                         Still Active
                                     </span>
                                 @else
-                                    {{ $event->end_time ? $event->end_time->format('M d, Y h:i A') : 'N/A' }}
+                                    {{ $event->reportingEndTime()?->format('M d, Y h:i A') ?? 'N/A' }}
                                 @endif
                             </td>
 
@@ -310,9 +317,15 @@
 
                             {{-- Location --}}
                             <td class="py-3 px-4 whitespace-nowrap">
-                                @if($event->latitude && $event->longitude)
+                                @if($event->address)
+                                    <div class="max-w-64 truncate font-semibold text-slate-800 dark:text-slate-100" title="{{ $event->address }}">{{ $event->address }}</div>
+                                @else
+                                    <div class="text-slate-400">Place name unavailable</div>
+                                @endif
+                                @if($event->latitude !== null && $event->longitude !== null)
                                     <a href="https://www.google.com/maps?q={{ $event->latitude }},{{ $event->longitude }}"
                                        target="_blank"
+                                       rel="noopener noreferrer"
                                        class="inline-flex items-center gap-1 font-mono text-[11px] text-blue-600 hover:underline">
                                         <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
@@ -320,8 +333,10 @@
                                         </svg>
                                         {{ round($event->latitude, 4) }}, {{ round($event->longitude, 4) }}
                                     </a>
-                                @else
-                                    <span class="text-slate-400">No fix</span>
+                                    @if(! $event->address)
+                                        <button type="button" wire:click="resolveEventLocation({{ $event->id }})" wire:loading.attr="disabled" wire:target="resolveEventLocation({{ $event->id }})"
+                                                class="block text-[11px] font-bold text-blue-600 hover:underline disabled:opacity-50">Find place name</button>
+                                    @endif
                                 @endif
                             </td>
 
@@ -335,6 +350,10 @@
 
                             {{-- Actions --}}
                             <td class="py-3 px-4 whitespace-nowrap text-right">
+                                @if(in_array($event->event_type, ['idling', 'parking'], true))
+                                    <a href="{{ route('idling-parking.reports.create', $event) }}"
+                                       class="mr-1 inline-flex rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100">Create report</a>
+                                @endif
                                 <button type="button"
                                         wire:click="viewEvent({{ $event->id }})"
                                         class="px-2.5 py-1 text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/60 rounded-lg transition-colors">
@@ -399,9 +418,25 @@
                 </div>
 
                 <div class="text-xs space-y-1.5 text-slate-600 dark:text-slate-300">
-                    <p><strong>Coordinates:</strong> {{ $viewingEvent->latitude && $viewingEvent->longitude ? "{$viewingEvent->latitude}, {$viewingEvent->longitude}" : 'No GPS coordinates available' }}</p>
+                    <p><strong>Location:</strong> {{ $viewingEvent->address ?: 'Place name unavailable' }}</p>
+                    <p><strong>Coordinates:</strong> {{ $viewingEvent->latitude !== null && $viewingEvent->longitude !== null ? "{$viewingEvent->latitude}, {$viewingEvent->longitude}" : 'No GPS coordinates available' }}</p>
+                    @if(! $viewingEvent->address && $viewingEvent->latitude !== null && $viewingEvent->longitude !== null)
+                        <button type="button" wire:click="resolveEventLocation({{ $viewingEvent->id }})" wire:loading.attr="disabled" wire:target="resolveEventLocation({{ $viewingEvent->id }})"
+                                class="text-xs font-bold text-blue-600 hover:underline disabled:opacity-50">Find place name</button>
+                    @endif
                     <p><strong>Source:</strong> {{ ucfirst(str_replace('_', ' ', $viewingEvent->source)) }}</p>
                     <p><strong>Quality Assurance:</strong> {{ ucfirst($viewingEvent->data_quality) }}</p>
+                </div>
+
+                <div class="space-y-1.5">
+                    <label for="event-location-name" class="block text-xs font-bold text-slate-700 dark:text-slate-200">Location name for report</label>
+                    <div class="flex gap-2">
+                        <input id="event-location-name" type="text" wire:model="locationName" maxlength="255" placeholder="Enter a site, street, or landmark"
+                               class="min-w-0 flex-1 rounded-xl border-slate-200 text-xs dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
+                        <button type="button" wire:click="saveEventLocation" wire:loading.attr="disabled" wire:target="saveEventLocation"
+                                class="rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50">Save name</button>
+                    </div>
+                    @error('locationName') <p class="text-xs text-red-600">{{ $message }}</p> @enderror
                 </div>
 
                 <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
@@ -415,6 +450,9 @@
                         <span></span>
                     @endif
 
+                    @if(in_array($viewingEvent->event_type, ['idling', 'parking'], true))
+                        <a href="{{ route('idling-parking.reports.create', $viewingEvent) }}" class="rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700">Create supervisor report</a>
+                    @endif
                     <button type="button"
                             wire:click="closeEventModal"
                             class="px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-900 transition-colors">

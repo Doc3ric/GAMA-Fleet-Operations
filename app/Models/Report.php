@@ -11,6 +11,7 @@ class Report extends Model
     protected $fillable = [
         'report_type',
         'report_date',
+        'end_date',
         'status',
         'remarks',
         'created_by',
@@ -18,6 +19,7 @@ class Report extends Model
 
     protected $casts = [
         'report_date' => 'date',
+        'end_date' => 'date',
     ];
 
     public function longIdlingRecords(): HasMany

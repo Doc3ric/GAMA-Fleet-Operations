@@ -8,12 +8,15 @@ use App\Models\Device;
 use App\Models\TelemetryEvent;
 use App\Models\Vehicle;
 use App\Services\IdlingParkingDetectionService;
+use App\Services\TelemetryEventLocationResolver;
 use App\Services\TrackSolidApiService;
 use Carbon\Carbon;
 use Exception;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\View\View;
 use Livewire\Component;
 use Livewire\WithPagination;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class IdlingParkingMonitor extends Component
 {
@@ -36,6 +39,8 @@ class IdlingParkingMonitor extends Component
     public string $dataQuality = 'all';
 
     public ?int $viewingEventId = null;
+
+    public string $locationName = '';
 
     public ?string $feedbackMessage = null;
 
@@ -68,26 +73,52 @@ class IdlingParkingMonitor extends Component
         $this->resetPage();
     }
 
+    public function updatedStartDate(): void
+    {
+        if ($this->startDate !== '' && $this->endDate !== '' && $this->startDate > $this->endDate) {
+            $this->endDate = $this->startDate;
+        }
+
+        $this->datePreset = 'custom';
+        $this->resetPage();
+    }
+
+    public function updatedEndDate(): void
+    {
+        if ($this->startDate !== '' && $this->endDate !== '' && $this->startDate > $this->endDate) {
+            $this->startDate = $this->endDate;
+        }
+
+        $this->datePreset = 'custom';
+        $this->resetPage();
+    }
+
+    public function updatingDataQuality(): void
+    {
+        $this->resetPage();
+    }
+
     public function setDateRange(string $preset): void
     {
         $this->datePreset = $preset;
+        $today = Carbon::now(config('fleet_reconciliation.reporting_timezone', 'Asia/Manila'))->startOfDay();
 
         switch ($preset) {
             case 'today':
-                $this->startDate = Carbon::today()->format('Y-m-d');
-                $this->endDate = Carbon::today()->format('Y-m-d');
+                $this->startDate = $today->toDateString();
+                $this->endDate = $today->toDateString();
                 break;
             case 'yesterday':
-                $this->startDate = Carbon::yesterday()->format('Y-m-d');
-                $this->endDate = Carbon::yesterday()->format('Y-m-d');
+                $this->startDate = $today->copy()->subDay()->toDateString();
+                $this->endDate = $today->copy()->subDay()->toDateString();
                 break;
             case '7days':
-                $this->startDate = Carbon::today()->subDays(6)->format('Y-m-d');
-                $this->endDate = Carbon::today()->format('Y-m-d');
+                $this->startDate = $today->copy()->subDays(6)->toDateString();
+                $this->endDate = $today->toDateString();
                 break;
             case '30days':
-                $this->startDate = Carbon::today()->subDays(29)->format('Y-m-d');
-                $this->endDate = Carbon::today()->format('Y-m-d');
+                $this->startDate = $today->copy()->subDays(29)->toDateString();
+                $this->endDate = $today->toDateString();
                 break;
         }
 
@@ -173,11 +204,53 @@ class IdlingParkingMonitor extends Component
     public function viewEvent(?int $eventId): void
     {
         $this->viewingEventId = $eventId;
+        $this->locationName = $eventId ? (string) TelemetryEvent::findOrFail($eventId)->address : '';
     }
 
     public function closeEventModal(): void
     {
         $this->viewingEventId = null;
+        $this->locationName = '';
+        $this->resetValidation('locationName');
+    }
+
+    public function saveEventLocation(): void
+    {
+        $this->locationName = trim($this->locationName);
+        $this->validate(['locationName' => ['required', 'string', 'max:255']]);
+
+        $event = TelemetryEvent::findOrFail($this->viewingEventId);
+        $event->update(['address' => $this->locationName]);
+        $this->feedbackMessage = 'Location name saved for this event and its CSV report.';
+        $this->errorMessage = null;
+    }
+
+    public function resolveEventLocation(int $eventId, TelemetryEventLocationResolver $resolver): void
+    {
+        $event = TelemetryEvent::findOrFail($eventId);
+
+        if ($event->address) {
+            return;
+        }
+
+        if (! $resolver->hasValidGpsFix($event)) {
+            $this->errorMessage = 'This event has no valid GPS fix to identify a place.';
+
+            return;
+        }
+
+        $locationName = $resolver->resolve($event);
+        if ($locationName === null) {
+            $this->errorMessage = 'No place name was found for this GPS fix. You can still open it on the map.';
+
+            return;
+        }
+
+        if ($this->viewingEventId === $eventId) {
+            $this->locationName = $locationName;
+        }
+        $this->feedbackMessage = "Location identified: {$locationName}";
+        $this->errorMessage = null;
     }
 
     public function closeOngoingEvent(int $eventId): void
@@ -187,21 +260,20 @@ class IdlingParkingMonitor extends Component
             $event->update([
                 'is_ongoing' => false,
                 'end_time' => now(),
-                'duration_seconds' => max(0, (int) now()->diffInSeconds($event->start_time)),
+                'duration_seconds' => max(0, (int) $event->start_time->diffInSeconds(now())),
             ]);
             $this->feedbackMessage = 'Ongoing event was successfully marked completed.';
         }
     }
 
-    public function render(IdlingParkingDetectionService $detector): View
+    /** @return Builder<TelemetryEvent> */
+    private function filteredEvents(): Builder
     {
-        $from = $this->startDate ? Carbon::parse($this->startDate)->startOfDay()->toDateTimeString() : null;
-        $to = $this->endDate ? Carbon::parse($this->endDate)->endOfDay()->toDateTimeString() : null;
-
-        $stats = $detector->getStatistics($from, $to, $this->selectedVehicleId);
+        $timezone = config('fleet_reconciliation.reporting_timezone', 'Asia/Manila');
+        $from = $this->startDate ? Carbon::parse($this->startDate, $timezone)->startOfDay()->setTimezone('UTC')->toDateTimeString() : null;
+        $to = $this->endDate ? Carbon::parse($this->endDate, $timezone)->endOfDay()->setTimezone('UTC')->toDateTimeString() : null;
 
         $query = TelemetryEvent::query()
-            ->with(['vehicle.vehicleType', 'device'])
             ->when($from, fn ($q) => $q->where('start_time', '>=', $from))
             ->when($to, fn ($q) => $q->where('start_time', '<=', $to))
             ->when($this->selectedVehicleId, fn ($q) => $q->where('vehicle_id', $this->selectedVehicleId))
@@ -214,6 +286,7 @@ class IdlingParkingMonitor extends Component
             $search = $this->search;
             $query->where(function ($q) use ($search) {
                 $q->where('imei', 'like', "%{$search}%")
+                    ->orWhere('address', 'like', "%{$search}%")
                     ->orWhereHas('vehicle', function ($vq) use ($search) {
                         $vq->where('equipment_code', 'like', "%{$search}%")
                             ->orWhere('plate_number', 'like', "%{$search}%")
@@ -225,7 +298,70 @@ class IdlingParkingMonitor extends Component
             });
         }
 
-        $events = $query->orderByDesc('start_time')->paginate(20);
+        return $query;
+    }
+
+    public function exportCsv(): StreamedResponse
+    {
+        $query = $this->filteredEvents()->with(['vehicle', 'device'])->orderByDesc('start_time');
+        $filename = 'idling-parking-events-'.($this->startDate ?: 'all').'-'.($this->endDate ?: 'all').'.csv';
+
+        return response()->streamDownload(function () use ($query): void {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, ['Event Type', 'Vehicle', 'Plate', 'Driver / Operator', 'IMEI', 'Start Time', 'End Time', 'Duration (minutes)', 'Status', 'Location Name', 'Latitude', 'Longitude', 'Source', 'Data Quality']);
+
+            $safe = static function (?string $value): string {
+                $value = (string) $value;
+
+                return preg_match('/^[\s]*[=+\-@]/u', $value) ? "'".$value : $value;
+            };
+
+            foreach ($query->lazy(500) as $event) {
+                fputcsv($output, [
+                    $safe($event->event_type_label),
+                    $safe($event->vehicle?->equipment_code),
+                    $safe($event->vehicle?->plate_number),
+                    $safe($event->vehicle?->operator_driver),
+                    $safe($event->imei),
+                    $event->reportingStartTime()?->format('Y-m-d H:i:s'),
+                    $event->is_ongoing ? '' : $event->reportingEndTime()?->format('Y-m-d H:i:s'),
+                    round($event->duration_seconds / 60, 1),
+                    $event->is_ongoing ? 'Ongoing' : 'Completed',
+                    $safe($event->address),
+                    $event->latitude,
+                    $event->longitude,
+                    $safe($event->source),
+                    $safe($event->data_quality),
+                ]);
+            }
+
+            fclose($output);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    public function render(): View
+    {
+        $query = $this->filteredEvents();
+        $summary = (clone $query)->toBase()
+            ->selectRaw("SUM(CASE WHEN event_type = 'idling' AND is_ongoing = 1 THEN 1 ELSE 0 END) AS ongoing_idling")
+            ->selectRaw("SUM(CASE WHEN event_type = 'parking' AND is_ongoing = 1 THEN 1 ELSE 0 END) AS ongoing_parking")
+            ->selectRaw("SUM(CASE WHEN event_type = 'moving' AND is_ongoing = 1 THEN 1 ELSE 0 END) AS ongoing_moving")
+            ->selectRaw("SUM(CASE WHEN event_type = 'idling' THEN 1 ELSE 0 END) AS total_idling_events")
+            ->selectRaw("SUM(CASE WHEN event_type = 'parking' THEN 1 ELSE 0 END) AS total_parking_events")
+            ->selectRaw("SUM(CASE WHEN event_type = 'idling' THEN duration_seconds ELSE 0 END) AS total_idling_seconds")
+            ->selectRaw("SUM(CASE WHEN event_type = 'parking' THEN duration_seconds ELSE 0 END) AS total_parking_seconds")
+            ->first();
+        $stats = [
+            'ongoing_idling' => (int) $summary->ongoing_idling,
+            'ongoing_parking' => (int) $summary->ongoing_parking,
+            'ongoing_moving' => (int) $summary->ongoing_moving,
+            'total_idling_events' => (int) $summary->total_idling_events,
+            'total_parking_events' => (int) $summary->total_parking_events,
+            'total_idling_hours' => round((int) $summary->total_idling_seconds / 3600, 1),
+            'total_parking_hours' => round((int) $summary->total_parking_seconds / 3600, 1),
+        ];
+
+        $events = $query->with(['vehicle.vehicleType', 'device'])->orderByDesc('start_time')->paginate(20);
 
         $vehicles = Vehicle::query()
             ->whereNotNull('equipment_code')
