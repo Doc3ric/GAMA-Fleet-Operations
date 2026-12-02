@@ -419,8 +419,17 @@
                         unreadCount: 0,
                         notifications: [],
                         fetchNotifications() {
-                            fetch('{{ route('notifications.feed') }}')
-                                .then(res => res.json())
+                            fetch('{{ route('notifications.feed') }}', {
+                                headers: {
+                                    'Accept': 'application/json'
+                                }
+                            })
+                                .then(res => {
+                                    if (res.status === 401) {
+                                        return { unread_count: 0, notifications: [] };
+                                    }
+                                    return res.json();
+                                })
                                 .then(data => {
                                     this.unreadCount = data.unread_count || 0;
                                     this.notifications = data.notifications || [];

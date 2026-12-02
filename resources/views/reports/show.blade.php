@@ -43,8 +43,8 @@
                                     Completed
                                 </span>
                             @else
-                                <span class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-bold text-amber-700">
-                                    Draft
+                                <span class="inline-flex items-center rounded-full {{ $report->report_type === 'idling_parking' ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-amber-50 border-amber-200 text-amber-700' }} border px-2.5 py-0.5 text-xs font-bold">
+                                    {{ $report->status_label }}
                                 </span>
                             @endif
                             <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-600 border border-slate-200">
@@ -53,7 +53,10 @@
                         </div>
                         <p class="text-xs text-slate-500 mt-0.5">
                             {{ $report->report_type_label }} Report
-                            @if($report->remarks)
+                            @if($report->driver_focus_name)
+                                &bull; Driver: <span class="font-semibold text-blue-700">{{ $report->driver_focus_name }}</span>
+                            @endif
+                            @if($report->remarks && $report->report_type !== 'idling_parking')
                                 &bull; <span class="italic text-slate-600">{{ $report->remarks }}</span>
                             @endif
                         </p>
@@ -62,7 +65,10 @@
 
                 <div class="flex flex-wrap items-center gap-2">
                     @if($report->report_type === 'idling_parking' && $report->isDraft() && $report->created_by === auth()->id())
-                        <a href="{{ route('idling-parking.reports.builder', ['date' => $report->report_date->format('Y-m-d'), 'end_date' => $report->end_date?->format('Y-m-d') ?? $report->report_date->format('Y-m-d')]) }}" class="inline-flex items-center rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Edit report events</a>
+                        <a href="{{ route('idling-parking.reports.builder', ['report_id' => $report->id]) }}" class="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100">Edit report</a>
+                        @if(! $report->driver_focus_name)
+                            <a href="{{ route('idling-parking.reports.builder', ['report_id' => $report->id, 'mode' => 'driver']) }}" class="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100">Make specific-driver report</a>
+                        @endif
                     @endif
                     {{-- Multi-Date Explorer --}}
                     @if($report->report_type === 'long_idling')
@@ -103,7 +109,7 @@
                                 <svg class="h-3.5 w-3.5 text-amber-700" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3" />
                                 </svg>
-                                <span>Revert to Draft</span>
+                                <span>{{ $report->report_type === 'idling_parking' ? 'Reopen for editing' : 'Revert to Draft' }}</span>
                             </button>
                         </form>
                     @endif
@@ -184,7 +190,7 @@
             <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div class="border-b border-slate-100 px-5 py-4">
                     <h3 class="font-bold text-slate-900">Recorded idling and parking events</h3>
-                    <p class="text-xs text-slate-500">Each row represents one GPS event selected for supervisor review.</p>
+                    <p class="text-xs text-slate-500">Each row shows one idling or parking event included in this report.</p>
                 </div>
                 <div class="overflow-x-auto">
                     <table class="min-w-[1050px] w-full text-left text-xs">
@@ -205,13 +211,17 @@
                                     <td class="px-4 py-3 font-mono">{{ $record->reportingStartTimeLabel() ?? '—' }}</td>
                                     <td class="px-4 py-3 font-mono">{{ $record->reportingEndTimeLabel() ?? 'Ongoing' }}@if($record->reportingEventEndDate() && !$record->reportingEventEndDate()->isSameDay($record->reportingEventDate()))<span class="block text-[10px] text-slate-500">{{ $record->reportingEventEndDate()->format('M j, Y') }}</span>@endif</td>
                                     <td class="px-4 py-3 font-mono font-bold">{{ $record->reportingStayTime() ?: '—' }}</td>
-                                    <td class="px-4 py-3">{{ $record->address ?: 'Location not named' }}</td>
+                                    <td class="px-4 py-3">
+                                        {{ $record->address ?: 'Location not named' }}
+                                        @if($record->locationMapUrl())
+                                            <a href="{{ $record->locationMapUrl() }}" target="_blank" rel="noopener noreferrer" class="mt-1 block font-semibold text-blue-700 hover:underline">Open exact location ↗</a>
+                                        @endif
+                                    </td>
                                     <td class="px-4 py-3">{{ count($record->getAllImages()) }} image(s)</td>
                                 </tr>
-                                @if($record->remarks || $record->getAllImageUrls())
+                                @if($record->getAllImageUrls())
                                     <tr class="bg-slate-50/70">
                                         <td colspan="9" class="px-4 pb-4 pt-2">
-                                            @if($record->remarks)<div class="whitespace-pre-line text-slate-700">{{ $record->remarks }}</div>@endif
                                             @foreach($record->getAllImageUrls() as $imageUrl)
                                                 <a href="{{ $imageUrl }}" target="_blank" rel="noopener noreferrer" class="mt-2 mr-2 inline-block"><img src="{{ $imageUrl }}" alt="Event evidence" class="h-20 w-20 rounded-lg border border-slate-200 object-cover"></a>
                                             @endforeach

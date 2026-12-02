@@ -51,4 +51,26 @@ class AuthenticationTest extends TestCase
         $this->assertGuest();
         $response->assertRedirect('/');
     }
+
+    public function test_login_ignores_notification_feed_intended_url_and_redirects_to_dashboard(): void
+    {
+        $user = User::factory()->create();
+
+        $response = $this->withSession(['url.intended' => route('notifications.feed')])
+            ->post('/login', [
+                'email' => $user->email,
+                'password' => 'password',
+            ]);
+
+        $this->assertAuthenticated();
+        $response->assertRedirect(route('dashboard', absolute: false));
+    }
+
+    public function test_unauthenticated_notifications_feed_returns_json_response(): void
+    {
+        $response = $this->get('/notifications/feed');
+
+        $response->assertStatus(401);
+        $response->assertJson(['message' => 'Unauthenticated.']);
+    }
 }

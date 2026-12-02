@@ -12,6 +12,8 @@ class Report extends Model
         'report_type',
         'report_date',
         'end_date',
+        'driver_focus_name',
+        'driver_focus_key',
         'status',
         'remarks',
         'created_by',
@@ -46,7 +48,7 @@ class Report extends Model
     {
         return match ($this->status) {
             'completed' => 'Completed',
-            default => 'Draft',
+            default => $this->report_type === 'idling_parking' ? 'Saved' : 'Draft',
         };
     }
 

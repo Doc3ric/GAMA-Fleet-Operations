@@ -170,20 +170,31 @@ class IdlingParkingDetectionService
         // Sort points chronologically
         usort($trackPoints, fn ($a, $b) => strcmp((string) $a['gps_time'], (string) $b['gps_time']));
 
+        $stationaryGapTypes = [];
+        for ($index = 1; $index < count($trackPoints); $index++) {
+            $gapType = $this->stationaryGapType($trackPoints[$index - 1], $trackPoints[$index]);
+            if ($gapType !== null) {
+                $stationaryGapTypes[$index - 1] = $gapType;
+                $stationaryGapTypes[$index] = $gapType;
+                $trackPoints[$index - 1]['inferred_stationary_gap'] = true;
+                $trackPoints[$index]['inferred_stationary_gap'] = true;
+            }
+        }
+
         $events = [];
         $createdCount = 0;
 
         $currentCluster = [];
         $currentClusterType = null;
 
-        foreach ($trackPoints as $pt) {
+        foreach ($trackPoints as $index => $pt) {
             $speed = (float) ($pt['speed'] ?? 0.0);
             $rawAcc = strtoupper((string) ($pt['acc_status'] ?? ''));
             $isIgnitionOn = in_array($rawAcc, ['ON', '1', 'TRUE'], true);
 
-            $type = $speed >= self::MOVEMENT_THRESHOLD_KMH
+            $type = $stationaryGapTypes[$index] ?? ($speed >= self::MOVEMENT_THRESHOLD_KMH
                 ? TelemetryEvent::TYPE_MOVING
-                : ($isIgnitionOn ? TelemetryEvent::TYPE_IDLING : TelemetryEvent::TYPE_PARKING);
+                : ($isIgnitionOn ? TelemetryEvent::TYPE_IDLING : TelemetryEvent::TYPE_PARKING));
 
             if ($currentClusterType === null) {
                 $currentClusterType = $type;
@@ -220,6 +231,61 @@ class IdlingParkingDetectionService
     }
 
     /**
+     * Infer a stop when two consecutive GPS fixes remain in one place during a long reporting gap.
+     * Endpoint speed can be stale even when the vehicle did not move between fixes.
+     *
+     * @param  array<string, mixed>  $first
+     * @param  array<string, mixed>  $last
+     */
+    private function stationaryGapType(array $first, array $last): ?string
+    {
+        $firstIgnition = strtoupper((string) ($first['acc_status'] ?? ''));
+        $lastIgnition = strtoupper((string) ($last['acc_status'] ?? ''));
+        $knownStates = ['ON', 'OFF', '1', '0', 'TRUE', 'FALSE'];
+        if (! in_array($firstIgnition, $knownStates, true) || ! in_array($lastIgnition, $knownStates, true)) {
+            return null;
+        }
+
+        $isIgnitionOn = in_array($firstIgnition, ['ON', '1', 'TRUE'], true);
+        if ($isIgnitionOn !== in_array($lastIgnition, ['ON', '1', 'TRUE'], true)
+            || (float) ($first['speed'] ?? 0) < self::MOVEMENT_THRESHOLD_KMH
+            || (float) ($last['speed'] ?? 0) < self::MOVEMENT_THRESHOLD_KMH
+            || (float) ($first['speed'] ?? 0) > 20
+            || (float) ($last['speed'] ?? 0) > 20) {
+            return null;
+        }
+
+        foreach (['lat', 'lng'] as $coordinate) {
+            if (! isset($first[$coordinate], $last[$coordinate])
+                || ! is_numeric($first[$coordinate])
+                || ! is_numeric($last[$coordinate])) {
+                return null;
+            }
+        }
+
+        try {
+            $seconds = Carbon::parse((string) $first['gps_time'])->diffInSeconds(Carbon::parse((string) $last['gps_time']), false);
+        } catch (Exception) {
+            return null;
+        }
+
+        if ($seconds < self::CONFIRMATION_MIN_SECONDS || $seconds > 7200) {
+            return null;
+        }
+
+        $latitudeDifference = deg2rad((float) $last['lat'] - (float) $first['lat']);
+        $longitudeDifference = deg2rad((float) $last['lng'] - (float) $first['lng']);
+        $eastWest = $longitudeDifference * cos(deg2rad(((float) $first['lat'] + (float) $last['lat']) / 2));
+        $distanceMeters = 6371000 * sqrt($latitudeDifference ** 2 + $eastWest ** 2);
+
+        if ($distanceMeters > 30) {
+            return null;
+        }
+
+        return $isIgnitionOn ? TelemetryEvent::TYPE_IDLING : TelemetryEvent::TYPE_PARKING;
+    }
+
+    /**
      * Save a single reconstructed segment into the database, preventing duplicates.
      *
      * @param  list<array<string, mixed>>  $cluster
@@ -245,7 +311,9 @@ class IdlingParkingDetectionService
         try {
             $start = Carbon::parse($startTimeStr);
             $end = Carbon::parse($endTimeStr);
-            if ($transitionTime !== null && in_array($type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true)) {
+            if ($transitionTime !== null
+                && ! ($last['inferred_stationary_gap'] ?? false)
+                && in_array($type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true)) {
                 $transition = Carbon::parse($transitionTime);
                 if ($transition->greaterThan($end) && $end->diffInSeconds($transition) <= 300) {
                     $end = $transition;
@@ -271,7 +339,8 @@ class IdlingParkingDetectionService
         if ($existing) {
             if ($existing->source === TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION
                 && $existing->event_type === $type
-                && $existing->end_time?->lessThan($end)) {
+                && ($type === TelemetryEvent::TYPE_MOVING || $existing->end_time?->lessThan($end))
+                && ! $existing->end_time?->equalTo($end)) {
                 $existing->update([
                     'end_time' => $end,
                     'duration_seconds' => $duration,

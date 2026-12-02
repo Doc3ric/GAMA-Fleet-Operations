@@ -168,12 +168,13 @@ class TelemetryEvent extends Model
 
         $hours = intdiv($seconds, 3600);
         $minutes = intdiv($seconds % 3600, 60);
+        $remainingSeconds = $seconds % 60;
 
         if ($hours > 0) {
-            return $minutes > 0 ? "{$hours}h {$minutes}m" : "{$hours}h";
+            return "{$hours}h".($minutes > 0 ? " {$minutes}m" : '').($remainingSeconds > 0 ? " {$remainingSeconds}s" : '');
         }
 
-        return "{$minutes}m";
+        return "{$minutes}m".($remainingSeconds > 0 ? " {$remainingSeconds}s" : '');
     }
 
     /**

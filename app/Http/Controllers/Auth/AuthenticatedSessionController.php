@@ -26,6 +26,11 @@ class AuthenticatedSessionController extends Controller
     {
         $request->authenticate();
 
+        $intended = $request->session()->get('url.intended');
+        if ($intended && str_contains($intended, 'notifications/')) {
+            $request->session()->forget('url.intended');
+        }
+
         $request->session()->regenerate();
 
         return redirect()->intended(route('dashboard', absolute: false));

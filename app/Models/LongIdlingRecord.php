@@ -24,6 +24,7 @@ class LongIdlingRecord extends Model
         'stay_time',
         'latitude',
         'longitude',
+        'location_url',
         'address',
         'image',
         'images',
@@ -68,7 +69,7 @@ class LongIdlingRecord extends Model
             return $this->telemetryEvent->reportingStartTime()->format('g:i A');
         }
 
-        return $this->start_time === null ? null : Carbon::parse($this->start_time)->format('g:i A');
+        return $this->start_time === null ? null : Carbon::parse($this->start_time)->format('g:i:s A');
     }
 
     public function reportingEndTimeLabel(): ?string
@@ -77,7 +78,7 @@ class LongIdlingRecord extends Model
             return $this->telemetryEvent->reportingEndTime()->format('g:i A');
         }
 
-        return $this->end_time === null ? null : Carbon::parse($this->end_time)->format('g:i A');
+        return $this->end_time === null ? null : Carbon::parse($this->end_time)->format('g:i:s A');
     }
 
     public function reportingStayTime(): ?string
@@ -177,11 +178,24 @@ class LongIdlingRecord extends Model
 
     public function getCoordinatesAttribute(): ?string
     {
-        if (! $this->latitude || ! $this->longitude) {
+        if ($this->latitude === null || $this->longitude === null) {
             return null;
         }
 
         return "{$this->latitude}, {$this->longitude}";
+    }
+
+    public function locationMapUrl(): ?string
+    {
+        if (filled($this->location_url)) {
+            return $this->location_url;
+        }
+
+        if ($this->latitude === null || $this->longitude === null) {
+            return null;
+        }
+
+        return 'https://www.google.com/maps/search/?api=1&query='.$this->latitude.','.$this->longitude;
     }
 
     public static function calculateStayTime(?string $start, ?string $end): ?string

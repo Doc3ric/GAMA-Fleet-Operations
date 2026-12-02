@@ -207,7 +207,6 @@ class IdlingParkingDetectionTest extends TestCase
             ['lat' => 8.48123, 'lng' => 124.65123, 'gps_time' => '2026-11-20 08:41:53', 'speed' => 0, 'acc_status' => 'ON'],
         ];
         $detector = app(IdlingParkingDetectionService::class);
-
         $detector->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
 
         $event = TelemetryEvent::where('vehicle_id', $vehicle->id)->where('event_type', TelemetryEvent::TYPE_PARKING)->firstOrFail();
@@ -219,6 +218,60 @@ class IdlingParkingDetectionTest extends TestCase
 
         $this->assertSame('2026-11-20 08:41:53', $event->fresh()->end_time->format('Y-m-d H:i:s'));
         $this->assertSame(5743, $event->fresh()->duration_seconds);
+    }
+
+    public function test_reconstruction_detects_a_stationary_gap_even_when_endpoint_speed_is_stale(): void
+    {
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $points = [
+            ['lat' => 8.479430, 'lng' => 124.780142, 'gps_time' => '2026-10-08 03:18:57', 'speed' => 47, 'acc_status' => 'ON'],
+            ['lat' => 8.478832, 'lng' => 124.780676, 'gps_time' => '2026-10-08 03:19:07', 'speed' => 10, 'acc_status' => 'ON'],
+            ['lat' => 8.478759, 'lng' => 124.780471, 'gps_time' => '2026-10-08 03:19:17', 'speed' => 12, 'acc_status' => 'ON'],
+            ['lat' => 8.478768, 'lng' => 124.780471, 'gps_time' => '2026-10-08 03:25:15', 'speed' => 12, 'acc_status' => 'ON'],
+            ['lat' => 8.478916, 'lng' => 124.780667, 'gps_time' => '2026-10-08 03:25:29', 'speed' => 17, 'acc_status' => 'ON'],
+            ['lat' => 8.479647, 'lng' => 124.779964, 'gps_time' => '2026-10-08 03:25:39', 'speed' => 57, 'acc_status' => 'ON'],
+        ];
+        $detector = app(IdlingParkingDetectionService::class);
+        $existingMovement = TelemetryEvent::create([
+            'vehicle_id' => $vehicle->id,
+            'device_id' => $device->id,
+            'imei' => $device->imei,
+            'event_type' => TelemetryEvent::TYPE_MOVING,
+            'start_time' => '2026-10-08 03:18:57',
+            'end_time' => '2026-10-08 03:25:39',
+            'duration_seconds' => 402,
+            'is_ongoing' => false,
+            'source' => TelemetryEvent::SOURCE_TRACK_RECONSTRUCTION,
+        ]);
+
+        $detector->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
+
+        $stop = TelemetryEvent::where('vehicle_id', $vehicle->id)->where('event_type', TelemetryEvent::TYPE_IDLING)->firstOrFail();
+        $this->assertSame('2026-10-08 03:19:17', $stop->start_time->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-10-08 03:25:15', $stop->end_time->format('Y-m-d H:i:s'));
+        $this->assertSame(358, $stop->duration_seconds);
+        $this->assertSame('5m 58s', $stop->formatted_duration);
+        $this->assertSame('2026-10-08 03:19:07', $existingMovement->fresh()->end_time->format('Y-m-d H:i:s'));
+        $this->assertSame(2, TelemetryEvent::where('vehicle_id', $vehicle->id)->where('event_type', TelemetryEvent::TYPE_MOVING)->count());
+
+        $detector->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
+
+        $this->assertSame(3, TelemetryEvent::where('vehicle_id', $vehicle->id)->count());
+    }
+
+    public function test_reconstruction_does_not_infer_a_stop_when_a_gps_gap_covers_travel(): void
+    {
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $points = [
+            ['lat' => 8.478759, 'lng' => 124.780471, 'gps_time' => '2026-10-08 03:19:17', 'speed' => 12, 'acc_status' => 'ON'],
+            ['lat' => 8.488759, 'lng' => 124.790471, 'gps_time' => '2026-10-08 03:25:15', 'speed' => 12, 'acc_status' => 'ON'],
+        ];
+
+        app(IdlingParkingDetectionService::class)->reconstructFromHistoricalTrack($device->imei, $points, $vehicle->id, $device->id);
+
+        $this->assertSame(0, TelemetryEvent::where('vehicle_id', $vehicle->id)->where('event_type', TelemetryEvent::TYPE_IDLING)->count());
     }
 
     public function test_livewire_component_filters_and_resolves_events(): void
@@ -314,6 +367,7 @@ class IdlingParkingDetectionTest extends TestCase
 
     public function test_custom_date_range_corrects_reversed_dates(): void
     {
+        $this->travelTo('2026-11-25 12:00:00');
         $report = Livewire::actingAs($this->user)->test(IdlingParkingMonitor::class)
             ->set('startDate', '2026-11-27');
 
@@ -576,6 +630,7 @@ class IdlingParkingDetectionTest extends TestCase
 
     public function test_completed_incident_report_is_not_changed_by_another_event(): void
     {
+        $this->travelTo('2026-11-25 12:00:00');
         $event = TelemetryEvent::create([
             'imei' => '865000000000077',
             'event_type' => TelemetryEvent::TYPE_IDLING,
@@ -586,7 +641,7 @@ class IdlingParkingDetectionTest extends TestCase
         ]);
         $report = Report::create([
             'report_type' => 'idling_parking',
-            'report_date' => $event->start_time->toDateString(),
+            'report_date' => $event->reportingStartTime()->toDateString(),
             'status' => 'completed',
             'created_by' => $this->user->id,
         ]);

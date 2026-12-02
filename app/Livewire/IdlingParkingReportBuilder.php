@@ -31,6 +31,10 @@ class IdlingParkingReportBuilder extends Component
 
     public string $endDate = '';
 
+    public string $mode = 'standard';
+
+    public string $focusDriverName = '';
+
     public ?int $selectedVehicleId = null;
 
     public ?int $selectedEventId = null;
@@ -55,6 +59,27 @@ class IdlingParkingReportBuilder extends Component
 
     public function mount(?int $initialEventId = null): void
     {
+        $requestedReportId = request()->integer('report_id');
+        if ($requestedReportId > 0) {
+            $report = Report::query()
+                ->where('report_type', 'idling_parking')
+                ->where('created_by', auth()->id())
+                ->findOrFail($requestedReportId);
+            $this->reportId = $report->id;
+            $this->mode = $report->driver_focus_name ? 'driver' : 'standard';
+            $this->focusDriverName = $report->driver_focus_name ?? '';
+            $this->reportDate = $report->report_date->toDateString();
+            $this->endDate = $report->end_date?->toDateString() ?? $this->reportDate;
+            $this->loadExistingRows();
+
+            if ($report->isDraft() && ! $report->driver_focus_name && request()->query('mode') === 'driver') {
+                $this->mode = 'driver';
+            }
+
+            return;
+        }
+
+        $this->mode = request()->query('mode') === 'driver' ? 'driver' : 'standard';
         $event = $initialEventId ? TelemetryEvent::with(['vehicle', 'device'])->findOrFail($initialEventId) : null;
         if ($event) {
             abort_unless(in_array($event->event_type, [TelemetryEvent::TYPE_IDLING, TelemetryEvent::TYPE_PARKING], true), 404);
@@ -133,6 +158,18 @@ class IdlingParkingReportBuilder extends Component
         $this->selectedEventId = null;
     }
 
+    public function updatedFocusDriverName(): void
+    {
+        if ($this->mode !== 'driver') {
+            return;
+        }
+
+        foreach ($this->rows as &$row) {
+            $row['driver_name'] = Str::squish($this->focusDriverName);
+        }
+        unset($row);
+    }
+
     public function setDateRange(string $startDate, string $endDate): void
     {
         Validator::make(
@@ -171,7 +208,7 @@ class IdlingParkingReportBuilder extends Component
     public function addSelectedEvent(): void
     {
         if ($this->reportStatus === 'completed') {
-            $this->addError('reportDate', 'This report is complete. Return it to draft before adding events.');
+            $this->addError('reportDate', 'This report is complete. Reopen it for editing before adding events.');
 
             return;
         }
@@ -213,7 +250,7 @@ class IdlingParkingReportBuilder extends Component
     public function addManualRow(): void
     {
         if ($this->reportStatus === 'completed') {
-            $this->addError('reportDate', 'This report is complete. Return it to draft before adding events.');
+            $this->addError('reportDate', 'This report is complete. Reopen it for editing before adding events.');
 
             return;
         }
@@ -240,10 +277,11 @@ class IdlingParkingReportBuilder extends Component
             'end_date' => null,
             'stay_time' => null,
             'is_ongoing' => false,
-            'driver_name' => $vehicle->operator_driver ?: '',
+            'driver_name' => $this->mode === 'driver' ? Str::squish($this->focusDriverName) : ($vehicle->operator_driver ?: ''),
             'address' => '',
             'latitude' => null,
             'longitude' => null,
+            'location_url' => '',
             'image_urls' => [],
         ];
 
@@ -400,6 +438,23 @@ class IdlingParkingReportBuilder extends Component
     public function save(): void
     {
         $this->validate([
+            'mode' => ['required', 'in:standard,driver'],
+            'focusDriverName' => ['required_if:mode,driver', 'string', 'max:255'],
+        ], [
+            'focusDriverName.required_if' => 'Enter the driver name before saving this report.',
+        ]);
+
+        $this->focusDriverName = $this->mode === 'driver' ? Str::squish($this->focusDriverName) : '';
+        if ($this->mode === 'driver' && $this->focusDriverName === '') {
+            throw ValidationException::withMessages(['focusDriverName' => 'Enter the driver name before saving this report.']);
+        }
+
+        if ($this->mode === 'driver') {
+            $this->updatedFocusDriverName();
+        }
+
+        $focusDriverKey = $this->mode === 'driver' ? Str::lower($this->focusDriverName) : '';
+        $this->validate([
             'reportDate' => ['required', 'date_format:Y-m-d'],
             'endDate' => ['required', 'date_format:Y-m-d', 'after_or_equal:reportDate'],
             'rows' => ['required', 'array', 'min:1'],
@@ -417,26 +472,36 @@ class IdlingParkingReportBuilder extends Component
             'photos.*.*.max' => 'Each image must be 10 MB or smaller.',
         ]);
 
-        $manualRows = array_filter($this->rows, fn (array $row): bool => ($row['source'] ?? 'gps') === 'manual');
         $manualErrors = [];
-        foreach ($manualRows as $rowKey => $row) {
-            $validator = Validator::make($row, [
-                'state' => ['required', 'in:Idling,Parking'],
-                'start_at' => ['required', 'date_format:Y-m-d\TH:i'],
-                'end_at' => ['required', 'date_format:Y-m-d\TH:i'],
-            ], [
+        foreach ($this->rows as $rowKey => $row) {
+            $rules = [
+                'latitude' => ['nullable', 'required_with:longitude', 'numeric', 'between:-90,90'],
+                'longitude' => ['nullable', 'required_with:latitude', 'numeric', 'between:-180,180'],
+                'location_url' => ['nullable', 'url', 'starts_with:https://', 'max:2048'],
+            ];
+            if (($row['source'] ?? 'gps') === 'manual') {
+                $rules += [
+                    'state' => ['required', 'in:Idling,Parking'],
+                    'start_at' => ['required', 'date_format:Y-m-d\TH:i:s,Y-m-d\TH:i'],
+                    'end_at' => ['required', 'date_format:Y-m-d\TH:i:s,Y-m-d\TH:i'],
+                ];
+            }
+            $validator = Validator::make($row, $rules, [
                 'state.required' => 'Choose Idling or Parking for the manual row.',
                 'start_at.required' => 'Enter the manual row start date and time.',
                 'end_at.required' => 'Enter the manual row end date and time.',
+                'latitude.required_with' => 'Enter latitude and longitude together.',
+                'longitude.required_with' => 'Enter latitude and longitude together.',
+                'location_url.starts_with' => 'Use an HTTPS location link.',
             ]);
 
             foreach ($validator->errors()->messages() as $field => $messages) {
                 $manualErrors['rows.'.$rowKey.'.'.$field] = $messages;
             }
 
-            if (! $validator->fails()) {
-                $start = Carbon::parse($row['start_at']);
-                $end = Carbon::parse($row['end_at']);
+            if (($row['source'] ?? 'gps') === 'manual' && ! $validator->fails()) {
+                $start = $this->manualDateTime($row, 'start_at');
+                $end = $this->manualDateTime($row, 'end_at');
                 if ($end->lessThanOrEqualTo($start)) {
                     $manualErrors['rows.'.$rowKey.'.end_at'] = 'The end time must be after the start time.';
                 } elseif ($start->diffInSeconds($end) > 3599999) {
@@ -465,16 +530,23 @@ class IdlingParkingReportBuilder extends Component
         }
 
         $savedRecordIds = [];
-        $report = DB::transaction(function () use ($events, &$savedRecordIds): Report {
+        $report = DB::transaction(function () use ($events, $focusDriverKey, &$savedRecordIds): Report {
             $report = Report::query()
                 ->where('report_type', 'idling_parking')
                 ->where('created_by', auth()->id())
                 ->when($this->reportId, fn ($query) => $query->whereKey($this->reportId))
-                ->unless($this->reportId, fn ($query) => $query->whereDate('report_date', $this->reportDate))
+                ->unless($this->reportId, fn ($query) => $query->whereDate('report_date', $this->reportDate)->where('driver_focus_key', $focusDriverKey))
                 ->first();
 
             if ($this->reportId && $report === null) {
                 throw ValidationException::withMessages(['reportDate' => 'This report is no longer available. Reload the page before saving.']);
+            }
+            if ($this->reportId && filled($report->driver_focus_name) && $this->mode !== 'driver') {
+                throw ValidationException::withMessages(['mode' => 'This specific-driver report must keep a driver name.']);
+            }
+
+            if (! $this->reportId && $this->mode === 'driver' && $report !== null) {
+                throw ValidationException::withMessages(['focusDriverName' => 'A report for this driver and start date already exists. Open it from Fleet Reports.']);
             }
 
             if ($report === null) {
@@ -482,25 +554,35 @@ class IdlingParkingReportBuilder extends Component
                     'report_type' => 'idling_parking',
                     'report_date' => $this->reportDate,
                     'end_date' => $this->endDate,
+                    'driver_focus_name' => $this->mode === 'driver' ? $this->focusDriverName : null,
+                    'driver_focus_key' => $focusDriverKey,
                     'status' => 'draft',
                     'created_by' => auth()->id(),
                 ]);
             }
 
             if ($report->isCompleted()) {
-                throw ValidationException::withMessages(['reportDate' => 'This report is complete. Reopen it as a draft to add events.']);
+                throw ValidationException::withMessages(['reportDate' => 'This report is complete. Reopen it for editing before adding events.']);
             }
 
-            if ($report->report_date->toDateString() !== $this->reportDate && Report::query()
+            if (Report::query()
                 ->where('report_type', 'idling_parking')
                 ->where('created_by', auth()->id())
                 ->whereDate('report_date', $this->reportDate)
+                ->where('driver_focus_key', $focusDriverKey)
                 ->where('id', '!=', $report->id)
                 ->exists()) {
-                throw ValidationException::withMessages(['reportDate' => 'You already have a report starting on this date. Choose another start date.']);
+                throw ValidationException::withMessages(['reportDate' => $this->mode === 'driver'
+                    ? 'You already have a report for this driver and start date. Choose another start date or open that report.'
+                    : 'You already have a report starting on this date. Choose another start date.']);
             }
 
-            $report->update(['report_date' => $this->reportDate, 'end_date' => $this->endDate]);
+            $report->update([
+                'report_date' => $this->reportDate,
+                'end_date' => $this->endDate,
+                'driver_focus_name' => $this->mode === 'driver' ? $this->focusDriverName : null,
+                'driver_focus_key' => $focusDriverKey,
+            ]);
 
             foreach (array_keys($this->rows) as $index => $eventId) {
                 $row = $this->rows[$eventId];
@@ -509,8 +591,8 @@ class IdlingParkingReportBuilder extends Component
                         ? $report->longIdlingRecords()->whereKey($row['record_id'])->whereNull('telemetry_event_id')->firstOrFail()
                         : new LongIdlingRecord(['report_id' => $report->id]);
                     $vehicle = $row['record_id'] ? null : Vehicle::with('device')->findOrFail($row['vehicle_id']);
-                    $start = Carbon::parse($row['start_at']);
-                    $end = Carbon::parse($row['end_at']);
+                    $start = $this->manualDateTime($row, 'start_at');
+                    $end = $this->manualDateTime($row, 'end_at');
                     $duration = (int) $start->diffInSeconds($end);
                     $record->fill([
                         'device_name' => $vehicle?->device?->device_name ?: ($vehicle?->equipment_code ?: ($vehicle?->plate_number ?: ($record->device_name ?: 'Vehicle'))),
@@ -523,6 +605,9 @@ class IdlingParkingReportBuilder extends Component
                         'start_time' => $start->format('H:i:s'),
                         'end_time' => $end->format('H:i:s'),
                         'stay_time' => sprintf('%02d:%02d:%02d', intdiv($duration, 3600), intdiv($duration % 3600, 60), $duration % 60),
+                        'latitude' => filled($row['latitude'] ?? null) ? (float) $row['latitude'] : null,
+                        'longitude' => filled($row['longitude'] ?? null) ? (float) $row['longitude'] : null,
+                        'location_url' => trim((string) ($row['location_url'] ?? '')) ?: null,
                         'address' => trim($row['address']),
                         'remarks' => 'Manual entry (not verified by GPS).',
                         'sort_order' => $index,
@@ -552,8 +637,9 @@ class IdlingParkingReportBuilder extends Component
                         'start_time' => $event->reportingStartTime()->format('H:i:s'),
                         'end_time' => $event->is_ongoing ? null : $event->reportingEndTime()?->format('H:i:s'),
                         'stay_time' => sprintf('%02d:%02d:%02d', intdiv($duration, 3600), intdiv($duration % 3600, 60), $duration % 60),
-                        'latitude' => $event->latitude,
-                        'longitude' => $event->longitude,
+                        'latitude' => filled($row['latitude'] ?? null) ? (float) $row['latitude'] : null,
+                        'longitude' => filled($row['longitude'] ?? null) ? (float) $row['longitude'] : null,
+                        'location_url' => trim((string) ($row['location_url'] ?? '')) ?: null,
                         'address' => trim((string) ($row['address'] ?? '')) ?: null,
                         'sort_order' => $index,
                     ]
@@ -599,10 +685,11 @@ class IdlingParkingReportBuilder extends Component
             'end_date' => $event->is_ongoing ? null : $event->reportingEndTime()?->toDateString(),
             'stay_time' => sprintf('%02d:%02d:%02d', intdiv($duration, 3600), intdiv($duration % 3600, 60), $duration % 60),
             'is_ongoing' => $event->is_ongoing,
-            'driver_name' => $record?->driver_name ?: ($event->vehicle?->operator_driver ?: ''),
+            'driver_name' => $this->mode === 'driver' ? ($this->focusDriverName ?: ($record?->driver_name ?? '')) : ($record?->driver_name ?: ($event->vehicle?->operator_driver ?: '')),
             'address' => $record?->address ?: ($event->address ?: ''),
-            'latitude' => $event->latitude,
-            'longitude' => $event->longitude,
+            'latitude' => $record?->latitude ?? $event->latitude,
+            'longitude' => $record?->longitude ?? $event->longitude,
+            'location_url' => $record?->location_url ?? '',
             'image_urls' => $record?->getAllImageUrls() ?? [],
         ];
     }
@@ -621,28 +708,42 @@ class IdlingParkingReportBuilder extends Component
             'plate_number' => null,
             'date' => $date,
             'state' => $record->state,
-            'start_at' => $date.'T'.substr((string) $record->start_time, 0, 5),
-            'end_at' => $endDate.'T'.substr((string) $record->end_time, 0, 5),
-            'start_time' => $record->start_time ? Carbon::parse($record->start_time)->format('g:i A') : null,
-            'end_time' => $record->end_time ? Carbon::parse($record->end_time)->format('g:i A') : null,
+            'start_at' => $date.'T'.$record->start_time,
+            'end_at' => $endDate.'T'.$record->end_time,
+            'start_time' => $record->start_time ? Carbon::parse($record->start_time)->format('g:i:s A') : null,
+            'end_time' => $record->end_time ? Carbon::parse($record->end_time)->format('g:i:s A') : null,
             'end_date' => $endDate,
             'stay_time' => $record->stay_time,
             'is_ongoing' => false,
             'driver_name' => $record->driver_name ?? '',
             'address' => $record->address ?? '',
-            'latitude' => null,
-            'longitude' => null,
+            'latitude' => $record->latitude,
+            'longitude' => $record->longitude,
+            'location_url' => $record->location_url ?? '',
             'image_urls' => $record->getAllImageUrls(),
         ];
+    }
+
+    /** @param array<string, mixed> $row */
+    private function manualDateTime(array $row, string $field): Carbon
+    {
+        return Carbon::parse($row[$field]);
     }
 
     private function loadExistingRows(bool $restoreEndDate = true): void
     {
         $this->rows = [];
+        if ($this->mode === 'driver' && $this->reportId === null) {
+            $this->reportStatus = 'draft';
+
+            return;
+        }
+
         $report = Report::query()
             ->where('report_type', 'idling_parking')
             ->where('created_by', auth()->id())
-            ->whereDate('report_date', $this->reportDate)
+            ->when($this->reportId, fn ($query) => $query->whereKey($this->reportId))
+            ->unless($this->reportId, fn ($query) => $query->whereDate('report_date', $this->reportDate)->where('driver_focus_key', ''))
             ->first();
 
         $this->reportId = $report?->id;

@@ -3,12 +3,12 @@
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div>
                 <p class="text-xs font-bold uppercase tracking-widest text-blue-700">Supervisor report</p>
-                <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-900">Create Long Idling &amp; Parked Report</h1>
+                <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-900">{{ $reportId ? 'Edit ' : 'Create ' }}{{ $mode === 'driver' ? 'Driver Idling & Parked Report' : 'Long Idling & Parked Report' }}</h1>
                 <p class="mt-1 max-w-2xl text-sm text-slate-600">Pick the GPS stops to include, confirm their driver and location, then save the report for your supervisor.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 @if($reportId)
-                    <span class="rounded-full px-3 py-1 text-xs font-bold {{ $reportStatus === 'completed' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800' }}">{{ ucfirst($reportStatus) }} report</span>
+                    <span class="rounded-full px-3 py-1 text-xs font-bold {{ $reportStatus === 'completed' ? 'bg-emerald-50 text-emerald-800' : 'bg-blue-50 text-blue-800' }}">{{ $reportStatus === 'completed' ? 'Completed' : 'Saved' }} report</span>
                     <a href="{{ route('reports.exportExcel', $reportId) }}" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Excel</a>
                     <a href="{{ route('reports.generatePdf', $reportId) }}" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">PDF</a>
                 @endif
@@ -17,8 +17,38 @@
         </div>
     </div>
 
+    @if($reportId)
+        <div class="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+            <span class="font-bold">{{ $mode === 'driver' ? 'Specific-driver report' : 'Standard report' }}</span>
+            @if($mode === 'standard' && $reportStatus === 'draft')
+                <a href="{{ route('idling-parking.reports.builder', ['report_id' => $reportId, 'mode' => 'driver']) }}" class="ml-2 font-bold text-blue-800 underline underline-offset-2 hover:text-blue-950">Make this a specific-driver report</a>
+            @endif
+        </div>
+    @else
+        <div class="grid gap-3 sm:grid-cols-2" aria-label="Report type">
+            <a href="{{ route('idling-parking.reports.builder', ['date' => $reportDate, 'end_date' => $endDate]) }}" class="rounded-2xl border p-4 shadow-sm {{ $mode === 'standard' ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300' }}">
+                <span class="block text-sm font-bold">Long Idling &amp; Parked Report</span>
+                <span class="mt-1 block text-xs">Choose the driver for each event.</span>
+            </a>
+            <a href="{{ route('idling-parking.reports.builder', ['mode' => 'driver', 'date' => $reportDate, 'end_date' => $endDate]) }}" class="rounded-2xl border p-4 shadow-sm {{ $mode === 'driver' ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300' }}">
+                <span class="block text-sm font-bold">Report for a Specific Driver</span>
+                <span class="mt-1 block text-xs">Enter one driver first, then choose dates and vehicles.</span>
+            </a>
+        </div>
+    @endif
+
+    @if($mode === 'driver')
+        <section class="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm sm:p-6" aria-labelledby="focus-driver-heading">
+            <h2 id="focus-driver-heading" class="text-base font-bold text-slate-900">Specific driver</h2>
+            <p class="mt-1 text-xs text-slate-600">Confirm that this driver was responsible for every event in the report. Saving applies the name to all included rows.</p>
+            <label for="focus-driver-name" class="mt-4 block text-sm font-semibold text-slate-700">Driver name <span class="text-red-600">*</span></label>
+            <input id="focus-driver-name" type="text" wire:model.live.debounce.300ms="focusDriverName" maxlength="255" autocomplete="off" placeholder="Enter the driver's full name" class="mt-1.5 w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+            @error('focusDriverName') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+        </section>
+    @endif
+
     @if($reportStatus === 'completed')
-        <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">This report is complete. <a href="{{ route('reports.show', $reportId) }}" class="font-bold underline">Open the report</a> to return it to draft before editing.</div>
+        <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">This report is complete. <a href="{{ route('reports.show', $reportId) }}" class="font-bold underline">Open the report</a> and choose Reopen for editing to make changes.</div>
     @endif
 
     <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6" aria-labelledby="report-period-heading">
@@ -157,6 +187,9 @@
             @if($selectedVehicleId)
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ $availableEvents->count() }} recorded events</span>
+                    @if($availableEvents->isNotEmpty() && $reportStatus !== 'completed')
+                        <button type="button" wire:click="loadGpsHistory" wire:loading.attr="disabled" wire:target="loadGpsHistory" class="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-50 disabled:opacity-50"><span wire:loading.remove wire:target="loadGpsHistory">Refresh GPS stops</span><span wire:loading wire:target="loadGpsHistory">Checking TrackSolid...</span></button>
+                    @endif
                     <button type="button" wire:click="addManualRow" @disabled($reportStatus === 'completed') class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50">{{ $selectedVehicleHasRow ? 'Add another manual stop' : 'Add manual row for this vehicle' }}</button>
                 </div>
             @endif
@@ -224,9 +257,9 @@
                         <input type="search" x-model="query" placeholder="Search events by time or location" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
                     </label>
                     <div class="inline-flex w-fit rounded-xl bg-slate-100 p-1 text-xs font-semibold" aria-label="Filter events by state">
-                        <button type="button" @click="state = 'all'" :class="state === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">All</button>
-                        <button type="button" @click="state = 'idling'" :class="state === 'idling' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">Idling</button>
-                        <button type="button" @click="state = 'parking'" :class="state === 'parking' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">Parked</button>
+                        <button type="button" @click="state = 'all'" :class="state === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">All ({{ $availableEvents->count() }})</button>
+                        <button type="button" @click="state = 'idling'" :class="state === 'idling' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">Idling ({{ $availableEvents->where('event_type', 'idling')->count() }})</button>
+                        <button type="button" @click="state = 'parking'" :class="state === 'parking' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'" class="rounded-lg px-3 py-1.5">Parked ({{ $availableEvents->where('event_type', 'parking')->count() }})</button>
                     </div>
                 </div>
                 <div x-ref="eventList" class="mt-4 grid max-h-96 gap-3 overflow-y-auto overscroll-contain pr-1 md:grid-cols-2">
@@ -309,15 +342,17 @@
                                     </select>
                                     @error('rows.'.$eventId.'.state') <span class="mt-1 block text-xs text-red-600">{{ $message }}</span> @enderror
                                 </label>
-                                <label class="text-xs font-semibold text-slate-700">Start date and time <span class="text-red-600">*</span>
-                                    <input type="datetime-local" wire:model="rows.{{ $eventId }}.start_at" class="mt-1 block w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                <div class="text-xs font-semibold text-slate-700">
+                                    <label for="manual-start-{{ $eventId }}">Start date and time <span class="text-red-600">*</span></label>
+                                    <input id="manual-start-{{ $eventId }}" type="datetime-local" step="1" wire:model="rows.{{ $eventId }}.start_at" class="mt-1 block w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
                                     @error('rows.'.$eventId.'.start_at') <span class="mt-1 block text-xs text-red-600">{{ $message }}</span> @enderror
-                                </label>
-                                <label class="text-xs font-semibold text-slate-700">End date and time <span class="text-red-600">*</span>
-                                    <input type="datetime-local" wire:model="rows.{{ $eventId }}.end_at" class="mt-1 block w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                </div>
+                                <div class="text-xs font-semibold text-slate-700">
+                                    <label for="manual-end-{{ $eventId }}">End date and time <span class="text-red-600">*</span></label>
+                                    <input id="manual-end-{{ $eventId }}" type="datetime-local" step="1" wire:model="rows.{{ $eventId }}.end_at" class="mt-1 block w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
                                     @error('rows.'.$eventId.'.end_at') <span class="mt-1 block text-xs text-red-600">{{ $message }}</span> @enderror
-                                </label>
-                                <p class="text-xs text-violet-800 sm:col-span-3">Duration is calculated from these times when you save. Manual entries are identified in the PDF and Excel reports.</p>
+                                </div>
+                                <p class="text-xs text-violet-800 sm:col-span-3">Set the hours, minutes, and seconds in each date-time field. Duration is calculated from those exact times when you save. Manual entries are identified in PDF and Excel.</p>
                             </div>
                         @else
                         <div class="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-xs">
@@ -328,7 +363,11 @@
                         @endif
                         <div>
                             <label for="incident-driver-{{ $eventId }}" class="mb-1.5 block text-sm font-semibold text-slate-700">Driver name <span class="text-red-600">*</span></label>
-                            <input id="incident-driver-{{ $eventId }}" type="text" wire:model="rows.{{ $eventId }}.driver_name" maxlength="255" placeholder="Driver at the time of the event" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                            @if($mode === 'driver')
+                                <input id="incident-driver-{{ $eventId }}" type="text" value="{{ $focusDriverName }}" readonly class="w-full rounded-xl border-slate-200 bg-slate-50 text-sm text-slate-700">
+                            @else
+                                <input id="incident-driver-{{ $eventId }}" type="text" wire:model="rows.{{ $eventId }}.driver_name" maxlength="255" placeholder="Driver at the time of the event" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                            @endif
                             @error('rows.'.$eventId.'.driver_name') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                         </div>
                         <div>
@@ -341,6 +380,27 @@
                                 </div>
                             @endif
                             @error('rows.'.$eventId.'.address') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div class="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                            <div class="sm:col-span-2">
+                                <p class="text-sm font-semibold text-slate-800">Exact map location <span class="font-normal text-slate-500">Optional</span></p>
+                                <p class="mt-1 text-xs text-slate-500">Paste a Google Maps link or enter both coordinates. The report will open the exact point in a new tab.</p>
+                            </div>
+                            <div>
+                                <label for="incident-latitude-{{ $eventId }}" class="mb-1 block text-xs font-semibold text-slate-700">Latitude</label>
+                                <input id="incident-latitude-{{ $eventId }}" type="number" step="any" min="-90" max="90" wire:model="rows.{{ $eventId }}.latitude" placeholder="8.472287" class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                @error('rows.'.$eventId.'.latitude') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            </div>
+                            <div>
+                                <label for="incident-longitude-{{ $eventId }}" class="mb-1 block text-xs font-semibold text-slate-700">Longitude</label>
+                                <input id="incident-longitude-{{ $eventId }}" type="number" step="any" min="-180" max="180" wire:model="rows.{{ $eventId }}.longitude" placeholder="124.654321" class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                @error('rows.'.$eventId.'.longitude') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="incident-location-url-{{ $eventId }}" class="mb-1 block text-xs font-semibold text-slate-700">Location link</label>
+                                <input id="incident-location-url-{{ $eventId }}" type="url" wire:model="rows.{{ $eventId }}.location_url" maxlength="2048" placeholder="https://maps.app.goo.gl/..." class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                @error('rows.'.$eventId.'.location_url') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            </div>
                         </div>
                     </div>
 
@@ -389,8 +449,8 @@
                 </div>
             @endif
             <div class="flex flex-wrap items-center justify-between gap-3">
-                <p class="text-xs text-slate-500">{{ count($rows) === 0 ? 'Add at least one event before saving.' : 'Save the draft to review it as a report and download the PDF or Excel file.' }}</p>
-                <button type="button" wire:click="save" wire:loading.attr="disabled" wire:target="save" @disabled($reportStatus === 'completed' || count($rows) === 0) class="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">Save draft report</button>
+                <p class="text-xs text-slate-500">{{ count($rows) === 0 ? 'Add at least one event before saving.' : 'Save the report to review and download the PDF or Excel file. You can edit it until you mark it complete.' }}</p>
+                <button type="button" wire:click="save" wire:loading.attr="disabled" wire:target="save" @disabled($reportStatus === 'completed' || count($rows) === 0) class="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">Save report</button>
             </div>
         </div>
     </section>

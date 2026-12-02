@@ -28,16 +28,30 @@ class ReportController extends Controller
         $query = Report::where('created_by', auth()->id())
             ->whereIn('report_type', ['long_idling', 'idling_parking'])
             ->withCount('longIdlingRecords')
-            ->orderByDesc('report_date');
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id');
 
         if ($request->filled('search')) {
-            $query->where('report_date', 'like', '%'.$request->search.'%');
+            $search = trim((string) $request->search);
+            $deviceSearch = preg_replace('/[^A-Za-z0-9]/', '', $search) ?? '';
+            $vehiclePattern = $deviceSearch === '' ? null : '%'.implode('%', str_split($deviceSearch)).'%';
+            $query->where(fn ($searchQuery) => $searchQuery
+                ->where('report_date', 'like', '%'.$search.'%')
+                ->orWhere('end_date', 'like', '%'.$search.'%')
+                ->orWhere('driver_focus_name', 'like', '%'.$search.'%')
+                ->orWhereHas('longIdlingRecords', fn ($records) => $records
+                    ->where('device_name', 'like', '%'.$search.'%')
+                    ->when($vehiclePattern !== null, fn ($query) => $query->orWhere('device_name', 'like', $vehiclePattern))
+                    ->orWhere('driver_name', 'like', '%'.$search.'%')));
         }
         if ($request->filled('status')) {
             $query->where('status', $request->status);
         }
 
         $reports = $query->paginate(15)->withQueryString();
+        $reports->getCollection()
+            ->filter(fn (Report $report): bool => $report->report_type === 'idling_parking')
+            ->load(['longIdlingRecords' => fn ($records) => $records->select('report_id', 'device_name')->distinct()]);
         $vehicles = Vehicle::with('device')->orderBy('equipment_code')->get();
 
         return view('reports.index', compact('reports', 'vehicles'));
@@ -86,6 +100,7 @@ class ReportController extends Controller
         [$report, $created] = DB::transaction(function () use ($event, $device, $details, $duration, $eventDate): array {
             $report = Report::query()
                 ->where('report_type', 'idling_parking')
+                ->where('driver_focus_key', '')
                 ->where('created_by', auth()->id())
                 ->whereDate('report_date', $eventDate)
                 ->first();
@@ -102,7 +117,7 @@ class ReportController extends Controller
 
             if ($report->isCompleted()) {
                 throw ValidationException::withMessages([
-                    'report' => 'This date’s incident report is completed. Reopen it as a draft before adding another event.',
+                    'report' => 'This date’s incident report is completed. Reopen it for editing before adding another event.',
                 ]);
             }
 
@@ -140,7 +155,7 @@ class ReportController extends Controller
         });
 
         return redirect()->route('reports.show', $report)
-            ->with('success', $created ? 'Incident added to your draft report. Review it, then download the PDF for your supervisor.' : 'This GPS event is already in the report.');
+            ->with('success', $created ? 'Incident added to your saved report. Review it, then download the PDF for your supervisor.' : 'This GPS event is already in the report.');
     }
 
     public function store(StoreReportRequest $request): RedirectResponse
@@ -246,7 +261,7 @@ class ReportController extends Controller
 
         $report->update(['status' => 'completed']);
 
-        return back()->with('success', 'Report marked as completed.');
+        return redirect()->route('reports.show', $report)->with('success', 'Report marked as completed.');
     }
 
     public function markDraft(Report $report): RedirectResponse
@@ -255,7 +270,7 @@ class ReportController extends Controller
 
         $report->update(['status' => 'draft']);
 
-        return back()->with('success', 'Report reverted to draft.');
+        return back()->with('success', $report->report_type === 'idling_parking' ? 'Report reopened for editing.' : 'Report reverted to draft.');
     }
 
     public function rangeView(Request $request): View
@@ -421,19 +436,19 @@ class ReportController extends Controller
             $firstDate = $report->report_date;
             $lastDate = $report->end_date;
             $dateRangeLabel = $firstDate->format('M j, Y').' – '.$lastDate->format('M j, Y');
-            $dateRangeSubtitle = $firstDate->format('F j, Y').' &mdash; '.$lastDate->format('F j, Y');
+            $dateRangeSubtitle = $firstDate->format('F j, Y').' — '.$lastDate->format('F j, Y');
             $fileDatePrefix = $firstDate->format('Y-m-d').'-to-'.$lastDate->format('Y-m-d');
         } elseif ($isDateRangeRequested) {
             $firstDate = Carbon::parse(min($startDate, $endDate));
             $lastDate = Carbon::parse(max($startDate, $endDate));
             $dateRangeLabel = $firstDate->format('M j, Y').' – '.$lastDate->format('M j, Y');
-            $dateRangeSubtitle = $firstDate->format('F j, Y').' &mdash; '.$lastDate->format('F j, Y');
+            $dateRangeSubtitle = $firstDate->format('F j, Y').' — '.$lastDate->format('F j, Y');
             $fileDatePrefix = $firstDate->format('Y-m-d').'-to-'.$lastDate->format('Y-m-d');
         } elseif ($dates->count() > 1) {
             $firstDate = $dates->first();
             $lastDate = $dates->last();
             $dateRangeLabel = $firstDate->format('M j, Y').' – '.$lastDate->format('M j, Y');
-            $dateRangeSubtitle = $firstDate->format('F j, Y').' &mdash; '.$lastDate->format('F j, Y');
+            $dateRangeSubtitle = $firstDate->format('F j, Y').' — '.$lastDate->format('F j, Y');
             $fileDatePrefix = $firstDate->format('Y-m-d').'-to-'.$lastDate->format('Y-m-d');
         } elseif ($dates->isNotEmpty()) {
             $singleDate = $dates->first();
@@ -455,7 +470,11 @@ class ReportController extends Controller
         ]);
         $reportModel->setRelation('longIdlingRecords', $records);
 
-        $pdf = Pdf::loadView('pdf.long-idling-report', [
+        $pdfView = $reportModel->report_type === 'idling_parking'
+            ? 'pdf.idling-parking-incident-report'
+            : 'pdf.long-idling-report';
+
+        $pdf = Pdf::loadView($pdfView, [
             'report' => $reportModel,
             'company' => config('foms.company_name'),
             'tagline' => config('foms.company_tagline'),
@@ -469,10 +488,13 @@ class ReportController extends Controller
         ])
             ->setPaper('a4', 'portrait')
             ->setOption('isRemoteEnabled', false)
+            ->setOption('fontDir', storage_path('framework/cache'))
+            ->setOption('fontCache', storage_path('framework/cache'))
             ->setOption('isHtml5ParserEnabled', true)
             ->setOption('isFontSubsettingEnabled', true);
 
-        $filename = ($reportModel->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDatePrefix.$suffix.'.pdf';
+        $driverSuffix = $reportModel->driver_focus_name ? '-Driver-'.Str::slug($reportModel->driver_focus_name) : '';
+        $filename = ($reportModel->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDatePrefix.$driverSuffix.$suffix.'.pdf';
 
         return $pdf->download($filename);
     }
@@ -486,7 +508,8 @@ class ReportController extends Controller
         if ($report->end_date && ! $report->end_date->isSameDay($report->report_date)) {
             $fileDates .= '-to-'.$report->end_date->format('Y-m-d');
         }
-        $filename = ($report->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDates.'.xlsx';
+        $driverSuffix = $report->driver_focus_name ? '-Driver-'.Str::slug($report->driver_focus_name) : '';
+        $filename = ($report->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDates.$driverSuffix.'.xlsx';
 
         return Excel::download(new LongIdlingExport($report, $sort), $filename);
     }

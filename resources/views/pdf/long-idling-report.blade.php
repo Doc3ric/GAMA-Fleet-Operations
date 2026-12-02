@@ -399,6 +399,9 @@
     <div class="header">
         <div class="report-title">{{ $report->report_type_label }} Report</div>
         <div class="report-date">{{ $dateRangeSubtitle ?? $report->report_date->format('l, F j, Y') }}</div>
+        @if($report->driver_focus_name)
+        <div style="font-size: 10px; font-weight: bold; color: #1e40af; margin-top: 4px;">Specific driver: {{ $report->driver_focus_name }}</div>
+        @endif
         @if(!empty($filterLabel))
         <div style="font-size: 8px; color: #dc2626; margin-top: 2px; font-weight: bold;">
             Filtered by: &ldquo;{{ $filterLabel }}&rdquo; &mdash; {{ $report->longIdlingRecords->count() }} {{ \Illuminate\Support\Str::plural('record', $report->longIdlingRecords->count()) }} shown

@@ -21,6 +21,7 @@
                 New Long Idling Report
             </a>
             <a href="{{ route('idling-parking.reports.builder') }}" class="inline-flex items-center rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700">Create Idling &amp; Parking Report</a>
+            <a href="{{ route('idling-parking.reports.builder', ['mode' => 'driver']) }}" class="inline-flex items-center rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-900 hover:bg-amber-100">Create Report for a Specific Driver</a>
         </div>
 
         {{-- Multi-Date Range Quick Explorer --}}
@@ -72,11 +73,11 @@
 
         {{-- Filter Bar --}}
         <form method="GET" action="{{ route('reports.index') }}" class="flex flex-wrap items-center gap-3">
-            <input type="date" name="search" value="{{ request('search') }}"
+            <input type="search" name="search" value="{{ request('search') }}" placeholder="Search date, vehicle, or driver" aria-label="Search reports by date, vehicle, or driver"
                    class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none">
             <select name="status" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none">
                 <option value="">All Status</option>
-                <option value="draft" @selected(request('status') === 'draft')>Draft</option>
+                <option value="draft" @selected(request('status') === 'draft')>Saved / Editable</option>
                 <option value="completed" @selected(request('status') === 'completed')>Completed</option>
             </select>
             <button type="submit" class="rounded-lg bg-slate-700 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors">Filter</button>
@@ -108,13 +109,27 @@
                                     <span class="ml-2 inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700">Today</span>
                                 @endif
                             </td>
-                            <td class="px-6 py-4 text-sm text-slate-600">{{ $report->report_type_label }}</td>
+                            <td class="px-6 py-4 text-sm text-slate-600">
+                                {{ $report->report_type_label }}
+                                @if($report->driver_focus_name)<span class="mt-1 block font-semibold text-blue-700">Driver: {{ $report->driver_focus_name }}</span>@endif
+                                @if($report->report_type === 'idling_parking')
+                                    @php
+                                        $deviceNames = $report->longIdlingRecords->pluck('device_name')->filter()->unique()->values();
+                                    @endphp
+                                    <span class="mt-1 block text-xs text-slate-600">
+                                        Vehicle{{ $deviceNames->count() === 1 ? '' : 's' }}: {{ $deviceNames->take(4)->join(', ') }}
+                                        @if($deviceNames->count() > 4)
+                                            +{{ $deviceNames->count() - 4 }} more
+                                        @endif
+                                    </span>
+                                @endif
+                            </td>
                             <td class="px-6 py-4 text-sm text-slate-600">{{ $report->long_idling_records_count }}</td>
                             <td class="px-6 py-4">
                                 @if($report->isCompleted())
                                     <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">Completed</span>
                                 @else
-                                    <span class="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">Draft</span>
+                                    <span class="inline-flex items-center rounded-full {{ $report->report_type === 'idling_parking' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800' }} px-2.5 py-0.5 text-xs font-medium">{{ $report->status_label }}</span>
                                 @endif
                             </td>
                             <td class="px-6 py-4 text-sm text-slate-500 max-w-xs truncate">{{ $report->remarks ?? '—' }}</td>

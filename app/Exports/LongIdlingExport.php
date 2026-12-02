@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Models\Report;
 use Illuminate\Support\Enumerable;
+use Illuminate\Support\Str;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
@@ -107,6 +108,12 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
 
     public function title(): string
     {
+        if ($this->report->driver_focus_name) {
+            $sheetName = Str::squish(str_replace(['\\', '/', '?', '*', '[', ']', ':'], ' ', $this->report->driver_focus_name));
+
+            return 'Driver '.Str::limit($sheetName, 24, '');
+        }
+
         $title = ($this->report->report_type === 'idling_parking' ? 'GPS Incidents ' : 'Long Idling ').$this->report->report_date->format('Y-m-d');
 
         if ($this->report->end_date && ! $this->report->end_date->isSameDay($this->report->report_date)) {
