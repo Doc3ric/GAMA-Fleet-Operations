@@ -51,7 +51,7 @@ class ReportController extends Controller
         $reports = $query->paginate(15)->withQueryString();
         $reports->getCollection()
             ->filter(fn (Report $report): bool => $report->report_type === 'idling_parking')
-            ->load(['longIdlingRecords' => fn ($records) => $records->select('report_id', 'device_name')->distinct()]);
+            ->load(['longIdlingRecords' => fn ($records) => $records->reorder()->select('report_id', 'device_name')->distinct()]);
         $vehicles = Vehicle::with('device')->orderBy('equipment_code')->get();
 
         return view('reports.index', compact('reports', 'vehicles'));
