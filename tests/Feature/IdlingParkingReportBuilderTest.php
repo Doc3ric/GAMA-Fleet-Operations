@@ -492,20 +492,60 @@ class IdlingParkingReportBuilderTest extends TestCase
         $api->shouldHaveReceived('getHistoricalTrack')->times(5);
     }
 
-    public function test_gps_history_loading_asks_for_a_shorter_range_before_calling_tracksolid(): void
+    public function test_gps_history_loading_checks_every_day_in_a_range_longer_than_seven_days(): void
     {
         $this->travelTo('2026-11-24 12:00:00');
         $user = User::factory()->create();
         $vehicle = Vehicle::factory()->create();
         Device::factory()->create(['vehicle_id' => $vehicle->id]);
         $api = $this->mock(TrackSolidApiService::class);
-        $api->shouldNotReceive('getHistoricalTrack');
+        $api->shouldReceive('getHistoricalTrack')->times(24)->andReturnUsing(function (string $imei, string $from, string $to): array {
+            $this->assertSame(substr($from, 0, 10), substr($to, 0, 10));
+
+            return ['points' => []];
+        });
 
         Livewire::actingAs($user)->test(IdlingParkingReportBuilder::class)
             ->set('selectedVehicleId', $vehicle->id)
             ->call('setDateRange', '2026-11-01', '2026-11-24')
             ->call('loadGpsHistory')
-            ->assertSet('locationError', 'Load GPS history for up to seven days at a time. Choose a shorter range, then try again.');
+            ->assertSet('locationError', 'TrackSolid returned no GPS points for this vehicle and date range. Complete the manual row below.');
+    }
+
+    public function test_long_range_refresh_keeps_selected_events_and_continues_after_a_failed_day(): void
+    {
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $selected = $this->createEvent($vehicle, $device, TelemetryEvent::TYPE_PARKING, '09:00:00', '10:00:00', 3600);
+        $api = $this->mock(TrackSolidApiService::class);
+        $api->shouldReceive('getHistoricalTrack')->times(10)->andReturnUsing(function (string $imei, string $from): array {
+            if (str_starts_with($from, '2026-11-16')) {
+                throw new \RuntimeException('Temporary history failure');
+            }
+            if (! str_starts_with($from, '2026-11-23')) {
+                return ['points' => []];
+            }
+
+            return ['points' => [
+                ['gps_time' => '2026-11-23 07:00:00', 'lat' => 8.48123, 'lng' => 124.65123, 'speed' => 0, 'acc_status' => 'OFF'],
+                ['gps_time' => '2026-11-23 08:00:00', 'lat' => 8.48123, 'lng' => 124.65123, 'speed' => 0, 'acc_status' => 'OFF'],
+            ]];
+        });
+
+        $builder = Livewire::actingAs($user)->test(IdlingParkingReportBuilder::class)
+            ->set('selectedVehicleId', $vehicle->id)
+            ->call('addEvent', $selected->id)
+            ->call('setDateRange', '2026-11-15', '2026-11-24')
+            ->call('loadGpsHistory')
+            ->assertSee('Nov 16, 2026')
+            ->assertSet('rows.'.$selected->id.'.source', 'gps');
+
+        $found = TelemetryEvent::where('vehicle_id', $vehicle->id)->whereDate('start_time', '2026-11-23')->firstOrFail();
+        $this->assertTrue($builder->viewData('availableEvents')->contains('id', $found->id));
+        $builder->call('addEvent', $found->id)->assertSet('rows.'.$found->id.'.source', 'gps');
+        $this->assertCount(2, $builder->get('rows'));
     }
 
     public function test_existing_recorded_events_can_be_refreshed_to_find_a_missing_stop(): void

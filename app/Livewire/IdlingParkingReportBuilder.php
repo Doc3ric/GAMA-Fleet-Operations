@@ -302,15 +302,11 @@ class IdlingParkingReportBuilder extends Component
 
         $startDate = Carbon::parse($this->reportDate);
         $endDate = Carbon::parse($this->endDate);
-        if ($startDate->diffInDays($endDate) > 6) {
-            $this->locationError = 'Load GPS history for up to seven days at a time. Choose a shorter range, then try again.';
-
-            return;
-        }
-
         $pointCount = 0;
-        try {
-            for ($day = $startDate->copy(); $day->lte($endDate); $day->addDay()) {
+        $failedDates = [];
+        for ($day = $startDate->copy(); $day->lte($endDate); $day->addDay()) {
+            set_time_limit(120);
+            try {
                 $track = $api->getHistoricalTrack(
                     $vehicle->device->imei,
                     $day->copy()->startOfDay()->format('Y-m-d H:i:s'),
@@ -323,12 +319,13 @@ class IdlingParkingReportBuilder extends Component
                     vehicleId: $vehicle->id,
                     deviceId: $vehicle->device->id
                 );
+            } catch (Exception $exception) {
+                report($exception);
+                $failedDates[] = $day->format('M j, Y');
             }
-        } catch (Exception $exception) {
-            report($exception);
-            $this->locationError = 'GPS history could not be loaded. Try again or use the manual row below.';
-
-            return;
+        }
+        if ($failedDates !== []) {
+            $this->locationError = 'GPS history could not be loaded for '.implode(', ', $failedDates).'. Other dates were checked; refresh again to retry these dates.';
         }
 
         $recordedStops = TelemetryEvent::query()
@@ -339,7 +336,7 @@ class IdlingParkingReportBuilder extends Component
             ->sortByDesc(fn (TelemetryEvent $event): int => $this->effectiveDurationSeconds($event));
 
         if ($recordedStops->isEmpty()) {
-            $this->locationError = $pointCount === 0
+            $this->locationError ??= $pointCount === 0
                 ? 'TrackSolid returned no GPS points for this vehicle and date range. Complete the manual row below.'
                 : 'GPS points were found, but no qualifying idling or parking stop was detected. Complete the manual row below.';
 
