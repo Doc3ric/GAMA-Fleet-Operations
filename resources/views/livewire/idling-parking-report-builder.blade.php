@@ -3,7 +3,7 @@
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div>
                 <p class="text-xs font-bold uppercase tracking-widest text-blue-700">Supervisor report</p>
-                <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-900">{{ $reportId ? 'Edit ' : 'Create ' }}{{ $mode === 'driver' ? 'Driver Idling & Parked Report' : 'Long Idling & Parked Report' }}</h1>
+                <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-900">{{ $reportId ? 'Edit ' : 'Create ' }}{{ $mode === 'company' ? 'Company Issued Vehicle Idling & Parked Report' : ($mode === 'driver' ? 'Driver Idling & Parked Report' : 'Long Idling & Parked Report') }}</h1>
                 <p class="mt-1 max-w-2xl text-sm text-slate-600">Pick the GPS stops to include, confirm their driver and location, then save the report for your supervisor.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -19,13 +19,13 @@
 
     @if($reportId)
         <div class="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
-            <span class="font-bold">{{ $mode === 'driver' ? 'Specific-driver report' : 'Standard report' }}</span>
+            <span class="font-bold">{{ $mode === 'company' ? 'Company issued vehicle report' : ($mode === 'driver' ? 'Specific-driver report' : 'Standard report') }}</span>
             @if($mode === 'standard' && $reportStatus === 'draft')
                 <a href="{{ route('idling-parking.reports.builder', ['report_id' => $reportId, 'mode' => 'driver']) }}" class="ml-2 font-bold text-blue-800 underline underline-offset-2 hover:text-blue-950">Make this a specific-driver report</a>
             @endif
         </div>
     @else
-        <div class="grid gap-3 sm:grid-cols-2" aria-label="Report type">
+        <div class="grid gap-3 sm:grid-cols-3" aria-label="Report type">
             <a href="{{ route('idling-parking.reports.builder', ['date' => $reportDate, 'end_date' => $endDate]) }}" class="rounded-2xl border p-4 shadow-sm {{ $mode === 'standard' ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300' }}">
                 <span class="block text-sm font-bold">Long Idling &amp; Parked Report</span>
                 <span class="mt-1 block text-xs">Choose the driver for each event.</span>
@@ -34,12 +34,16 @@
                 <span class="block text-sm font-bold">Report for a Specific Driver</span>
                 <span class="mt-1 block text-xs">Enter one driver first, then choose dates and vehicles.</span>
             </a>
+            <a href="{{ route('idling-parking.reports.builder', ['mode' => 'company', 'date' => $reportDate, 'end_date' => $endDate]) }}" class="rounded-2xl border p-4 shadow-sm {{ $mode === 'company' ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300' }}">
+                <span class="block text-sm font-bold">Company Issued Vehicle Report</span>
+                <span class="mt-1 block text-xs">One driver and vehicle. Stop times, geolocation, and site images are required.</span>
+            </a>
         </div>
     @endif
 
-    @if($mode === 'driver')
+    @if(in_array($mode, ['driver', 'company'], true))
         <section class="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm sm:p-6" aria-labelledby="focus-driver-heading">
-            <h2 id="focus-driver-heading" class="text-base font-bold text-slate-900">Specific driver</h2>
+            <h2 id="focus-driver-heading" class="text-base font-bold text-slate-900">{{ $mode === 'company' ? 'Assigned driver' : 'Specific driver' }}</h2>
             <p class="mt-1 text-xs text-slate-600">Confirm that this driver was responsible for every event in the report. Saving applies the name to all included rows.</p>
             <label for="focus-driver-name" class="mt-4 block text-sm font-semibold text-slate-700">Driver name <span class="text-red-600">*</span></label>
             <input id="focus-driver-name" type="text" wire:model.live.debounce.300ms="focusDriverName" maxlength="255" autocomplete="off" placeholder="Enter the driver's full name" class="mt-1.5 w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
@@ -363,7 +367,7 @@
                         @endif
                         <div>
                             <label for="incident-driver-{{ $eventId }}" class="mb-1.5 block text-sm font-semibold text-slate-700">Driver name <span class="text-red-600">*</span></label>
-                            @if($mode === 'driver')
+                            @if($mode !== 'standard')
                                 <input id="incident-driver-{{ $eventId }}" type="text" value="{{ $focusDriverName }}" readonly class="w-full rounded-xl border-slate-200 bg-slate-50 text-sm text-slate-700">
                             @else
                                 <input id="incident-driver-{{ $eventId }}" type="text" wire:model="rows.{{ $eventId }}.driver_name" maxlength="255" placeholder="Driver at the time of the event" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
@@ -383,7 +387,7 @@
                         </div>
                         <div class="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
                             <div class="sm:col-span-2">
-                                <p class="text-sm font-semibold text-slate-800">Exact map location <span class="font-normal text-slate-500">Optional</span></p>
+                                <p class="text-sm font-semibold text-slate-800">Exact map location <span class="font-normal text-slate-500">{{ $mode === 'company' ? 'Required' : 'Optional' }}</span></p>
                                 <p class="mt-1 text-xs text-slate-500">Paste a Google Maps link or enter both coordinates. The report will open the exact point in a new tab.</p>
                             </div>
                             <div>
@@ -410,7 +414,7 @@
                      class="border-t border-slate-100 px-5 py-4 sm:px-6">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div>
-                            <p class="text-sm font-semibold text-slate-700">Screenshot evidence <span class="font-normal text-slate-400">Optional</span></p>
+                            <p class="text-sm font-semibold text-slate-700">Screenshot evidence <span class="font-normal text-slate-400">{{ $mode === 'company' ? 'Required for each stop' : 'Optional' }}</span></p>
                             <p class="text-xs text-slate-500">Images will appear in the PDF report.</p>
                         </div>
                         <div class="flex gap-2">
@@ -421,8 +425,22 @@
                     </div>
                     <div x-ref="pasteTarget" tabindex="0" @paste="fromPaste($event)" class="mt-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-200">
                         <div class="flex flex-wrap gap-2">
-                            @foreach($row['image_urls'] as $imageUrl)<img src="{{ $imageUrl }}" alt="Saved evidence" class="h-14 w-14 rounded-lg border border-slate-200 object-cover">@endforeach
-                            @foreach($photos[$eventId] ?? [] as $photo)<img src="{{ $photo->temporaryUrl() }}" alt="New evidence" class="h-14 w-14 rounded-lg border border-blue-200 object-cover">@endforeach
+                            @foreach($row['image_urls'] as $imageIndex => $imageUrl)
+                                <div wire:key="saved-evidence-{{ $eventId }}-{{ $imageIndex }}" class="w-14">
+                                    <img src="{{ $imageUrl }}" alt="Saved evidence" class="h-14 w-14 rounded-lg border border-slate-200 object-cover">
+                                    @if($reportStatus !== 'completed')
+                                        <button type="button" wire:click="removeSavedImage('{{ $eventId }}', {{ $imageIndex }})" wire:loading.attr="disabled" wire:target="removeSavedImage" aria-label="Remove saved image {{ $imageIndex + 1 }}" class="mt-1 text-[10px] font-semibold text-red-600 hover:underline">Remove</button>
+                                    @endif
+                                </div>
+                            @endforeach
+                            @foreach($photos[$eventId] ?? [] as $imageIndex => $photo)
+                                <div wire:key="pending-evidence-{{ $eventId }}-{{ $imageIndex }}" class="w-14">
+                                    <img src="{{ $photo->temporaryUrl() }}" alt="New evidence" class="h-14 w-14 rounded-lg border border-blue-200 object-cover">
+                                    @if($reportStatus !== 'completed')
+                                        <button type="button" wire:click="removePendingImage('{{ $eventId }}', {{ $imageIndex }})" aria-label="Remove new image {{ $imageIndex + 1 }}" class="mt-1 text-[10px] font-semibold text-red-600 hover:underline">Remove</button>
+                                    @endif
+                                </div>
+                            @endforeach
                         </div>
                         <p x-show="hint" x-text="hint" style="display: none" class="mt-2 text-xs text-blue-700"></p>
                     </div>

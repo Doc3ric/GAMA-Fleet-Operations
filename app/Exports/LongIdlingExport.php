@@ -34,16 +34,16 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
 
         return $query->with('telemetryEvent')->get()->map(fn ($r, $i) => [
             'no' => $i + 1,
-            'date' => ($this->report->report_type === 'idling_parking' ? $r->reportingEventDate() : ($r->event_date ?? $this->report->report_date))?->format('Y-m-d'),
-            'end_date' => ($this->report->report_type === 'idling_parking' ? $r->reportingEventEndDate() : $r->event_end_date)?->format('Y-m-d'),
+            'date' => ($this->report->isIdlingParkingReport() ? $r->reportingEventDate() : ($r->event_date ?? $this->report->report_date))?->format('Y-m-d'),
+            'end_date' => ($this->report->isIdlingParkingReport() ? $r->reportingEventEndDate() : $r->event_end_date)?->format('Y-m-d'),
             'device_name' => $r->device_name,
             'driver_name' => $r->driver_name,
             'imei' => $r->imei,
             'model' => $r->model,
             'state' => $r->state,
-            'start_time' => $this->report->report_type === 'idling_parking' ? $r->reportingStartTimeLabel() : $r->start_time,
-            'end_time' => $this->report->report_type === 'idling_parking' ? $r->reportingEndTimeLabel() : $r->end_time,
-            'stay_time' => $this->report->report_type === 'idling_parking' ? $r->reportingStayTime() : $r->stay_time,
+            'start_time' => $this->report->isIdlingParkingReport() ? $r->reportingStartTimeLabel() : $r->start_time,
+            'end_time' => $this->report->isIdlingParkingReport() ? $r->reportingEndTimeLabel() : $r->end_time,
+            'stay_time' => $this->report->isIdlingParkingReport() ? $r->reportingStayTime() : $r->stay_time,
             'latitude' => $r->latitude,
             'longitude' => $r->longitude,
             'address' => $r->address,
@@ -114,7 +114,7 @@ class LongIdlingExport implements FromCollection, WithColumnWidths, WithHeadings
             return 'Driver '.Str::limit($sheetName, 24, '');
         }
 
-        $title = ($this->report->report_type === 'idling_parking' ? 'GPS Incidents ' : 'Long Idling ').$this->report->report_date->format('Y-m-d');
+        $title = ($this->report->isIdlingParkingReport() ? 'GPS Incidents ' : 'Long Idling ').$this->report->report_date->format('Y-m-d');
 
         if ($this->report->end_date && ! $this->report->end_date->isSameDay($this->report->report_date)) {
             return 'GPS '.$this->report->report_date->format('Y-m-d').' to '.$this->report->end_date->format('m-d');

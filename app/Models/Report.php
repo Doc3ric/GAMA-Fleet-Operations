@@ -44,11 +44,16 @@ class Report extends Model
         return $this->status === 'completed';
     }
 
+    public function isIdlingParkingReport(): bool
+    {
+        return in_array($this->report_type, ['idling_parking', 'company_issued_vehicle'], true);
+    }
+
     public function getStatusLabelAttribute(): string
     {
         return match ($this->status) {
             'completed' => 'Completed',
-            default => $this->report_type === 'idling_parking' ? 'Saved' : 'Draft',
+            default => $this->isIdlingParkingReport() ? 'Saved' : 'Draft',
         };
     }
 

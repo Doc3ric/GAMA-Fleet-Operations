@@ -25,6 +25,167 @@ class IdlingParkingReportBuilderTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_company_issued_vehicle_report_requires_site_evidence_and_exports_stop_details(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create(['operator_driver' => 'Assigned Driver']);
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $event = $this->createEvent($vehicle, $device, TelemetryEvent::TYPE_PARKING, '09:00:00', '10:00:00', 3600);
+
+        $builder = Livewire::actingAs($user)->withQueryParams(['mode' => 'company'])->test(IdlingParkingReportBuilder::class)
+            ->assertSet('mode', 'company')
+            ->assertSee('Company Issued Vehicle Idling & Parked Report')
+            ->set('focusDriverName', 'Assigned Driver')
+            ->set('selectedVehicleId', $vehicle->id)
+            ->call('addEvent', $event->id)
+            ->call('save')
+            ->assertHasErrors(['photos.'.$event->id]);
+
+        $this->assertSame(0, Report::count());
+
+        $builder->set('photos.'.$event->id, [UploadedFile::fake()->image('site.png')])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $report = Report::where('report_type', 'company_issued_vehicle')->firstOrFail();
+        $record = $report->longIdlingRecords()->firstOrFail();
+        $this->assertSame('Assigned Driver', $report->driver_focus_name);
+        $this->assertSame('01:00:00', $record->reportingStayTime());
+        $this->assertCount(1, $record->getAllImages());
+        $this->assertSame('2026-11-24', (new LongIdlingExport($report))->collection()->first()['date']);
+        $this->actingAs($user)->get(route('reports.index'))->assertOk()->assertSee('Company Issued Vehicle Idling &amp; Parking', false);
+        $this->get(route('reports.show', $report))->assertOk()->assertSee('9:00 AM')->assertSee('01:00:00')->assertSee('Depot Gate');
+        $this->get(route('reports.generatePdf', $report))->assertOk()->assertHeader('content-disposition', 'attachment; filename=Company-Issued-Vehicle-Idling-Parking-Report-2026-11-24-Driver-assigned-driver.pdf');
+        $pdfHtml = view('pdf.idling-parking-incident-report', ['report' => $report->load('longIdlingRecords')])->render();
+        $this->assertStringContainsString('Company Issued Vehicle Idling &amp; Parking Report', $pdfHtml);
+        $this->assertStringContainsString('Report date', $pdfHtml);
+        $this->assertStringContainsString('Event Timing &amp; Duration', $pdfHtml);
+        $this->assertStringContainsString('Geolocation &amp; Visual Site Evidence', $pdfHtml);
+        Livewire::actingAs($user)->withQueryParams(['report_id' => $report->id])->test(IdlingParkingReportBuilder::class)
+            ->assertSet('mode', 'company')
+            ->assertSet('rows.'.$event->id.'.driver_name', 'Assigned Driver')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        Livewire::actingAs($user)->withQueryParams(['report_id' => $report->id])->test(IdlingParkingReportBuilder::class)
+            ->call('removeSavedImage', (string) $event->id, 0)
+            ->call('save')
+            ->assertHasErrors(['photos.'.$event->id]);
+    }
+
+    public function test_company_issued_vehicle_report_rejects_missing_location_and_multiple_vehicles(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $firstVehicle = Vehicle::factory()->create();
+        $secondVehicle = Vehicle::factory()->create();
+        $firstEvent = $this->createEvent($firstVehicle, Device::factory()->create(['vehicle_id' => $firstVehicle->id]), TelemetryEvent::TYPE_IDLING, '09:00:00', '09:30:00', 1800);
+        $secondEvent = $this->createEvent($secondVehicle, Device::factory()->create(['vehicle_id' => $secondVehicle->id]), TelemetryEvent::TYPE_PARKING, '10:00:00', '11:00:00', 3600);
+
+        $builder = Livewire::actingAs($user)->withQueryParams(['mode' => 'company'])->test(IdlingParkingReportBuilder::class)
+            ->set('focusDriverName', 'Assigned Driver')
+            ->set('selectedVehicleId', $firstVehicle->id)
+            ->call('addEvent', $firstEvent->id)
+            ->set('rows.'.$firstEvent->id.'.latitude', null)
+            ->set('rows.'.$firstEvent->id.'.longitude', null)
+            ->set('photos.'.$firstEvent->id, [UploadedFile::fake()->image('first.png')])
+            ->call('save')
+            ->assertHasErrors(['rows.'.$firstEvent->id.'.location_url']);
+
+        $builder->set('rows.'.$firstEvent->id.'.location_url', 'https://maps.example.com/stop')
+            ->set('selectedVehicleId', $secondVehicle->id)
+            ->call('addEvent', $secondEvent->id)
+            ->assertHasErrors(['selectedEventId']);
+        $this->assertArrayNotHasKey($secondEvent->id, $builder->get('rows'));
+
+        $builder->set('rows.'.$secondEvent->id, array_merge($builder->get('rows')[$firstEvent->id], ['vehicle_id' => $secondVehicle->id]))
+            ->set('photos.'.$secondEvent->id, [UploadedFile::fake()->image('second.png')])
+            ->call('save')
+            ->assertHasErrors(['rows']);
+
+        $builder->set('rows.'.$secondEvent->id.'.vehicle_id', $firstVehicle->id)
+            ->call('save')
+            ->assertHasErrors(['rows']);
+
+        $this->assertSame(0, Report::count());
+    }
+
+    public function test_company_issued_vehicle_manual_stop_records_exact_timing_and_site_evidence(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create();
+        $builder = Livewire::actingAs($user)->withQueryParams(['mode' => 'company'])->test(IdlingParkingReportBuilder::class)
+            ->set('focusDriverName', 'Assigned Driver')
+            ->set('selectedVehicleId', $vehicle->id)
+            ->call('addManualRow');
+        $rowKey = array_key_first($builder->get('rows'));
+
+        $builder->set('rows.'.$rowKey.'.state', 'Parking')
+            ->set('rows.'.$rowKey.'.start_at', '2026-11-24T09:00:00')
+            ->set('rows.'.$rowKey.'.end_at', '2026-11-24T09:17:35')
+            ->set('rows.'.$rowKey.'.address', 'East Warehouse')
+            ->set('rows.'.$rowKey.'.latitude', 8.472287)
+            ->set('rows.'.$rowKey.'.longitude', 124.654321)
+            ->set('photos.'.$rowKey, [UploadedFile::fake()->image('site.png')])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $report = Report::where('report_type', 'company_issued_vehicle')->firstOrFail();
+        $record = $report->longIdlingRecords()->firstOrFail();
+        $this->assertSame('00:17:35', $record->stay_time);
+        $this->assertSame('2026-11-24', $record->event_date->toDateString());
+        $this->assertSame('Manual entry (not verified by GPS).', $record->remarks);
+        $this->assertCount(1, $record->getAllImages());
+    }
+
+    public function test_company_report_reopens_manual_stop_for_same_vehicle_without_a_linked_gps_device(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create();
+        $event = $this->createEvent($vehicle, $device, TelemetryEvent::TYPE_PARKING, '09:00:00', '09:30:00', 1800);
+
+        $builder = Livewire::actingAs($user)->withQueryParams(['mode' => 'company'])->test(IdlingParkingReportBuilder::class)
+            ->set('focusDriverName', 'Assigned Driver')
+            ->set('selectedVehicleId', $vehicle->id)
+            ->call('addEvent', $event->id)
+            ->set('photos.'.$event->id, [UploadedFile::fake()->image('gps.png')])
+            ->call('addManualRow');
+        $manualKey = array_key_last($builder->get('rows'));
+        $builder->set('rows.'.$manualKey.'.state', 'Idling')
+            ->set('rows.'.$manualKey.'.start_at', '2026-11-24T10:00:00')
+            ->set('rows.'.$manualKey.'.end_at', '2026-11-24T10:17:00')
+            ->set('rows.'.$manualKey.'.address', 'East Warehouse')
+            ->set('rows.'.$manualKey.'.latitude', 8.472287)
+            ->set('rows.'.$manualKey.'.longitude', 124.654321)
+            ->set('photos.'.$manualKey, [UploadedFile::fake()->image('manual.png')])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $report = Report::where('report_type', 'company_issued_vehicle')->firstOrFail();
+        $manualRecord = $report->longIdlingRecords()->whereNull('telemetry_event_id')->firstOrFail();
+        $this->assertSame($vehicle->id, $manualRecord->vehicle_id);
+
+        Livewire::actingAs($user)->withQueryParams(['report_id' => $report->id])->test(IdlingParkingReportBuilder::class)
+            ->assertSet('rows.manual_record_'.$manualRecord->id.'.vehicle_id', $vehicle->id)
+            ->set('rows.manual_record_'.$manualRecord->id.'.vehicle_id', null)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $manualRecord->update(['vehicle_id' => null]);
+        Livewire::actingAs($user)->withQueryParams(['report_id' => $report->id])->test(IdlingParkingReportBuilder::class)
+            ->assertSet('rows.manual_record_'.$manualRecord->id.'.vehicle_id', $vehicle->id)
+            ->call('save')
+            ->assertHasNoErrors();
+    }
+
     public function test_specific_driver_reports_coexist_with_standard_report_and_other_drivers(): void
     {
         $this->travelTo('2026-11-24 12:00:00');
@@ -939,6 +1100,59 @@ class IdlingParkingReportBuilderTest extends TestCase
         $this->assertSame('Images', $export->headings()[15]);
         $this->assertSame(1, $export->collection()->first()['image_count']);
         $builder->assertRedirect(route('reports.show', $record->report_id));
+    }
+
+    public function test_new_image_can_be_removed_before_saving_without_removing_other_uploads(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $event = $this->createEvent($vehicle, $device, TelemetryEvent::TYPE_PARKING, '09:00:00', '10:00:00', 3600);
+
+        $builder = Livewire::actingAs($user)->test(IdlingParkingReportBuilder::class, ['initialEventId' => $event->id])
+            ->set('photos.'.$event->id, [UploadedFile::fake()->image('first.png'), UploadedFile::fake()->image('second.png')])
+            ->assertSee('Remove new image 1')
+            ->call('removePendingImage', (string) $event->id, 0)
+            ->assertHasNoErrors();
+
+        $this->assertCount(1, $builder->get('photos')[$event->id]);
+        $builder->call('save')->assertHasNoErrors();
+        $this->assertCount(1, LongIdlingRecord::where('telemetry_event_id', $event->id)->firstOrFail()->getAllImages());
+    }
+
+    public function test_saved_image_can_be_removed_without_deleting_the_event_or_other_evidence(): void
+    {
+        Storage::fake('public');
+        $this->travelTo('2026-11-24 12:00:00');
+        $user = User::factory()->create();
+        $vehicle = Vehicle::factory()->create();
+        $device = Device::factory()->create(['vehicle_id' => $vehicle->id]);
+        $event = $this->createEvent($vehicle, $device, TelemetryEvent::TYPE_IDLING, '09:00:00', '09:30:00', 1800);
+
+        Livewire::actingAs($user)->test(IdlingParkingReportBuilder::class, ['initialEventId' => $event->id])
+            ->call('save')->assertHasNoErrors();
+        $record = LongIdlingRecord::where('telemetry_event_id', $event->id)->firstOrFail();
+        $firstImage = UploadedFile::fake()->image('first.png')->store('report-evidence', 'public');
+        $secondImage = UploadedFile::fake()->image('second.png')->store('report-evidence', 'public');
+        $record->update(['image' => $firstImage, 'images' => [$firstImage, $secondImage]]);
+
+        $builder = Livewire::actingAs($user)->withQueryParams(['report_id' => $record->report_id])
+            ->test(IdlingParkingReportBuilder::class)
+            ->assertSee('Remove saved image 1')
+            ->call('removeSavedImage', (string) $event->id, 0)
+            ->assertHasNoErrors();
+
+        $this->assertSame([$secondImage], $record->fresh()->getAllImages());
+        $this->assertSame($secondImage, $record->fresh()->image);
+        Storage::disk('public')->assertMissing($firstImage);
+        Storage::disk('public')->assertExists($secondImage);
+        $builder->assertSet('rows.'.$event->id.'.image_urls', [Storage::disk('public')->url($secondImage)]);
+
+        $record->report->update(['status' => 'completed']);
+        $builder->call('removeSavedImage', (string) $event->id, 0);
+        Storage::disk('public')->assertExists($secondImage);
     }
 
     public function test_completed_report_rejects_new_events_and_saving(): void

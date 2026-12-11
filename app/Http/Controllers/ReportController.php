@@ -26,7 +26,7 @@ class ReportController extends Controller
     public function index(Request $request): View
     {
         $query = Report::where('created_by', auth()->id())
-            ->whereIn('report_type', ['long_idling', 'idling_parking'])
+            ->whereIn('report_type', ['long_idling', 'idling_parking', 'company_issued_vehicle'])
             ->withCount('longIdlingRecords')
             ->orderByDesc('updated_at')
             ->orderByDesc('id');
@@ -50,7 +50,7 @@ class ReportController extends Controller
 
         $reports = $query->paginate(15)->withQueryString();
         $reports->getCollection()
-            ->filter(fn (Report $report): bool => $report->report_type === 'idling_parking')
+            ->filter(fn (Report $report): bool => $report->isIdlingParkingReport())
             ->load(['longIdlingRecords' => fn ($records) => $records->reorder()->select('report_id', 'device_name')->distinct()]);
         $vehicles = Vehicle::with('device')->orderBy('equipment_code')->get();
 
@@ -270,7 +270,7 @@ class ReportController extends Controller
 
         $report->update(['status' => 'draft']);
 
-        return back()->with('success', $report->report_type === 'idling_parking' ? 'Report reopened for editing.' : 'Report reverted to draft.');
+        return back()->with('success', $report->isIdlingParkingReport() ? 'Report reopened for editing.' : 'Report reverted to draft.');
     }
 
     public function rangeView(Request $request): View
@@ -427,7 +427,7 @@ class ReportController extends Controller
 
         $records = $recordsQuery->with('telemetryEvent')->get();
 
-        $dates = $records->map(fn ($r) => $report?->report_type === 'idling_parking' ? $r->reportingEventDate() : ($r->event_date ?? $r->report?->report_date))->filter()->unique()->sort();
+        $dates = $records->map(fn ($r) => $report?->isIdlingParkingReport() ? $r->reportingEventDate() : ($r->event_date ?? $r->report?->report_date))->filter()->unique()->sort();
         $isDateRangeRequested = ($startDate && $endDate && $startDate !== $endDate);
         $hasReportDateRange = $report?->end_date && ! $report->end_date->isSameDay($report->report_date);
         $isMultiDate = $dates->count() > 1 || $isDateRangeRequested || $hasReportDateRange;
@@ -470,7 +470,7 @@ class ReportController extends Controller
         ]);
         $reportModel->setRelation('longIdlingRecords', $records);
 
-        $pdfView = $reportModel->report_type === 'idling_parking'
+        $pdfView = $reportModel->isIdlingParkingReport()
             ? 'pdf.idling-parking-incident-report'
             : 'pdf.long-idling-report';
 
@@ -494,7 +494,11 @@ class ReportController extends Controller
             ->setOption('isFontSubsettingEnabled', true);
 
         $driverSuffix = $reportModel->driver_focus_name ? '-Driver-'.Str::slug($reportModel->driver_focus_name) : '';
-        $filename = ($reportModel->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDatePrefix.$driverSuffix.$suffix.'.pdf';
+        $filename = match ($reportModel->report_type) {
+            'company_issued_vehicle' => 'Company-Issued-Vehicle-Idling-Parking',
+            'idling_parking' => 'Idling-Parking-Incident',
+            default => 'Long-Idling',
+        }.'-Report-'.$fileDatePrefix.$driverSuffix.$suffix.'.pdf';
 
         return $pdf->download($filename);
     }
@@ -509,7 +513,11 @@ class ReportController extends Controller
             $fileDates .= '-to-'.$report->end_date->format('Y-m-d');
         }
         $driverSuffix = $report->driver_focus_name ? '-Driver-'.Str::slug($report->driver_focus_name) : '';
-        $filename = ($report->report_type === 'idling_parking' ? 'Idling-Parking-Incident' : 'Long-Idling').'-Report-'.$fileDates.$driverSuffix.'.xlsx';
+        $filename = match ($report->report_type) {
+            'company_issued_vehicle' => 'Company-Issued-Vehicle-Idling-Parking',
+            'idling_parking' => 'Idling-Parking-Incident',
+            default => 'Long-Idling',
+        }.'-Report-'.$fileDates.$driverSuffix.'.xlsx';
 
         return Excel::download(new LongIdlingExport($report, $sort), $filename);
     }

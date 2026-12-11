@@ -19,6 +19,7 @@ return [
     'report_types' => [
         'long_idling' => 'Long Idling',
         'idling_parking' => 'Idling & Parking Incident',
+        'company_issued_vehicle' => 'Company Issued Vehicle Idling & Parking',
         'driver_itinerary' => 'Driver Itinerary',
         'overspeed' => 'Overspeed',
         'geofence' => 'Geofence',

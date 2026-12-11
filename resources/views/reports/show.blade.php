@@ -43,7 +43,7 @@
                                     Completed
                                 </span>
                             @else
-                                <span class="inline-flex items-center rounded-full {{ $report->report_type === 'idling_parking' ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-amber-50 border-amber-200 text-amber-700' }} border px-2.5 py-0.5 text-xs font-bold">
+                                <span class="inline-flex items-center rounded-full {{ $report->isIdlingParkingReport() ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-amber-50 border-amber-200 text-amber-700' }} border px-2.5 py-0.5 text-xs font-bold">
                                     {{ $report->status_label }}
                                 </span>
                             @endif
@@ -56,7 +56,7 @@
                             @if($report->driver_focus_name)
                                 &bull; Driver: <span class="font-semibold text-blue-700">{{ $report->driver_focus_name }}</span>
                             @endif
-                            @if($report->remarks && $report->report_type !== 'idling_parking')
+                            @if($report->remarks && ! $report->isIdlingParkingReport())
                                 &bull; <span class="italic text-slate-600">{{ $report->remarks }}</span>
                             @endif
                         </p>
@@ -64,9 +64,9 @@
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
-                    @if($report->report_type === 'idling_parking' && $report->isDraft() && $report->created_by === auth()->id())
+                    @if($report->isIdlingParkingReport() && $report->isDraft() && $report->created_by === auth()->id())
                         <a href="{{ route('idling-parking.reports.builder', ['report_id' => $report->id]) }}" class="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100">Edit report</a>
-                        @if(! $report->driver_focus_name)
+                        @if(! $report->driver_focus_name && $report->report_type === 'idling_parking')
                             <a href="{{ route('idling-parking.reports.builder', ['report_id' => $report->id, 'mode' => 'driver']) }}" class="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100">Make specific-driver report</a>
                         @endif
                     @endif
@@ -109,7 +109,7 @@
                                 <svg class="h-3.5 w-3.5 text-amber-700" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3" />
                                 </svg>
-                                <span>{{ $report->report_type === 'idling_parking' ? 'Reopen for editing' : 'Revert to Draft' }}</span>
+                                <span>{{ $report->isIdlingParkingReport() ? 'Reopen for editing' : 'Revert to Draft' }}</span>
                             </button>
                         </form>
                     @endif
@@ -186,7 +186,7 @@
             </div>
         </div>
 
-        @if($report->report_type === 'idling_parking')
+        @if($report->isIdlingParkingReport())
             <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div class="border-b border-slate-100 px-5 py-4">
                     <h3 class="font-bold text-slate-900">Recorded idling and parking events</h3>
@@ -205,7 +205,7 @@
                             @forelse($report->longIdlingRecords as $record)
                                 <tr class="align-top">
                                     <td class="px-4 py-3 font-semibold text-slate-800">{{ $record->device_name }}</td>
-                                    <td class="px-4 py-3 whitespace-nowrap">{{ ($report->report_type === 'idling_parking' ? $record->reportingEventDate() : $record->event_date ?? $report->report_date)?->format('M j, Y') }}</td>
+                                    <td class="px-4 py-3 whitespace-nowrap">{{ $record->reportingEventDate()?->format('M j, Y') }}</td>
                                     <td class="px-4 py-3">{{ $record->driver_name ?: '—' }}</td>
                                     <td class="px-4 py-3">{{ $record->state ?: '—' }}</td>
                                     <td class="px-4 py-3 font-mono">{{ $record->reportingStartTimeLabel() ?? '—' }}</td>

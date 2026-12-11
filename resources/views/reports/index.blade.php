@@ -22,6 +22,7 @@
             </a>
             <a href="{{ route('idling-parking.reports.builder') }}" class="inline-flex items-center rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700">Create Idling &amp; Parking Report</a>
             <a href="{{ route('idling-parking.reports.builder', ['mode' => 'driver']) }}" class="inline-flex items-center rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-900 hover:bg-amber-100">Create Report for a Specific Driver</a>
+            <a href="{{ route('idling-parking.reports.builder', ['mode' => 'company']) }}" class="inline-flex items-center rounded-lg border border-blue-300 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-900 hover:bg-blue-100">Create Company Issued Vehicle Report</a>
         </div>
 
         {{-- Multi-Date Range Quick Explorer --}}
@@ -112,7 +113,7 @@
                             <td class="px-6 py-4 text-sm text-slate-600">
                                 {{ $report->report_type_label }}
                                 @if($report->driver_focus_name)<span class="mt-1 block font-semibold text-blue-700">Driver: {{ $report->driver_focus_name }}</span>@endif
-                                @if($report->report_type === 'idling_parking')
+                                @if($report->isIdlingParkingReport())
                                     @php
                                         $deviceNames = $report->longIdlingRecords->pluck('device_name')->filter()->unique()->values();
                                     @endphp
@@ -129,7 +130,7 @@
                                 @if($report->isCompleted())
                                     <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">Completed</span>
                                 @else
-                                    <span class="inline-flex items-center rounded-full {{ $report->report_type === 'idling_parking' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800' }} px-2.5 py-0.5 text-xs font-medium">{{ $report->status_label }}</span>
+                                    <span class="inline-flex items-center rounded-full {{ $report->isIdlingParkingReport() ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800' }} px-2.5 py-0.5 text-xs font-medium">{{ $report->status_label }}</span>
                                 @endif
                             </td>
                             <td class="px-6 py-4 text-sm text-slate-500 max-w-xs truncate">{{ $report->remarks ?? '—' }}</td>

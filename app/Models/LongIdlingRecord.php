@@ -11,6 +11,7 @@ class LongIdlingRecord extends Model
 {
     protected $fillable = [
         'report_id',
+        'vehicle_id',
         'telemetry_event_id',
         'device_name',
         'driver_name',
@@ -44,6 +45,11 @@ class LongIdlingRecord extends Model
     public function report(): BelongsTo
     {
         return $this->belongsTo(Report::class);
+    }
+
+    public function vehicle(): BelongsTo
+    {
+        return $this->belongsTo(Vehicle::class);
     }
 
     public function telemetryEvent(): BelongsTo

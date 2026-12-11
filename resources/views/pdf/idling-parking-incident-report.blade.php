@@ -123,7 +123,7 @@
 
     <header class="header">
         <table class="topline"><tr><td class="kicker">Fleet Telemetry Compliance</td><td class="report-code">{{ $reportNumber }}</td></tr></table>
-        <h1 class="title">Idling &amp; Parking Incident Report</h1>
+        <h1 class="title">{{ $report->report_type === 'company_issued_vehicle' ? 'Company Issued Vehicle Idling & Parking Report' : 'Idling & Parking Incident Report' }}</h1>
         <p class="subtitle">{{ $dateRangeSubtitle ?? $report->report_date->format('l, F j, Y') }}</p>
         @if($report->driver_focus_name)<p class="focus-driver">Specific driver: {{ $report->driver_focus_name }}</p>@endif
     </header>
