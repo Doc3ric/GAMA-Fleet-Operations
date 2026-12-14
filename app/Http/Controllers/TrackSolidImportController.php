@@ -106,7 +106,7 @@ class TrackSolidImportController extends Controller
     /**
      * 1-Click live synchronization of all fleet devices from TrackSolid Pro Open API.
      */
-    public function syncDevicesApi(TrackSolidApiService $apiService): RedirectResponse
+    public function syncDevicesApi(Request $request, TrackSolidApiService $apiService): RedirectResponse
     {
         $devices = $apiService->getDeviceList();
 
@@ -142,6 +142,9 @@ class TrackSolidImportController extends Controller
             }
 
             $deviceModel = Device::firstOrNew(['imei' => $imei]);
+            if (! $deviceModel->exists) {
+                $deviceModel->created_by = $request->user()->id;
+            }
             $deviceModel->device_name = $deviceName ?: ($vehicle?->equipment_code ?? "GPS-{$imei}");
             $deviceModel->sim = $d['sim'] ?? $deviceModel->sim;
             $deviceModel->model = $d['mcType'] ?? $deviceModel->model;

@@ -2,12 +2,13 @@
     ini_set('memory_limit', '512M');
     set_time_limit(300);
 
-    $totalStaySeconds = $report->longIdlingRecords->sum(function ($record): int {
+    $staySeconds = function ($record): int {
         $parts = array_map('intval', explode(':', (string) ($record->reportingStayTime() ?? '00:00:00')));
 
         return (($parts[0] ?? 0) * 3600) + (($parts[1] ?? 0) * 60) + ($parts[2] ?? 0);
-    });
-    $totalStay = sprintf('%02d:%02d:%02d', intdiv($totalStaySeconds, 3600), intdiv($totalStaySeconds % 3600, 60), $totalStaySeconds % 60);
+    };
+    $durationLabel = fn (int $seconds): string => ($seconds >= 3600 ? intdiv($seconds, 3600).' hr ' : '').intdiv($seconds % 3600, 60).' min '.str_pad((string) ($seconds % 60), 2, '0', STR_PAD_LEFT).' sec';
+    $driverGroups = $report->longIdlingRecords->groupBy(fn ($record): string => trim($record->driver_name ?: ($report->driver_focus_name ?: 'Driver not specified')));
     $reportNumber = 'INC-'.$report->report_date->format('Y-md').'-'.str_pad((string) $report->id, 4, '0', STR_PAD_LEFT);
 
     $imageForPdf = function (string $diskPath, int $canvasWidth, int $canvasHeight): array {
@@ -71,7 +72,7 @@
         .subtitle { color: #263b5a; font-size: 11px; margin-top: 7px; }
         .focus-driver { color: #00236f; font-size: 10px; font-weight: bold; margin-top: 6px; }
         .summary { border-spacing: 7px 0; margin: 0 -7px 18px; }
-        .summary td { width: 25%; padding: 11px 10px; background: #f1f5fb; border: 1px solid #a9bad2; border-radius: 4px; vertical-align: top; }
+        .summary td { width: 33.33%; padding: 11px 10px; background: #f1f5fb; border: 1px solid #a9bad2; border-radius: 4px; vertical-align: top; }
         .label { display: block; color: #34445d; font-size: 9px; font-weight: bold; letter-spacing: .4px; text-transform: uppercase; }
         .summary-value { display: block; margin-top: 7px; font: bold 13px Archivo, DejaVu Sans, sans-serif; color: #17243a; }
         .summary-value.blue { color: #00236f; }
@@ -96,16 +97,12 @@
         .mono { font-family: DejaVu Sans Mono, monospace; font-weight: bold; color: #142b4d; }
         .blue { color: #00236f; }
         .section-title { margin: 12px 0 7px; }
-        .section-note { float: right; color: #34445d; font-size: 9px; font-weight: normal; }
         .location { border: 1px solid #a9bad2; border-radius: 4px; padding: 10px; margin: 7px 0 11px; }
         .location-name { font-weight: bold; margin-top: 4px; }
         .coordinates { color: #34445d; margin-top: 4px; font-size: 9px; }
-        .evidence-grid { width: 100%; border-spacing: 7px 7px; margin: 0 -7px; table-layout: fixed; page-break-inside: avoid; }
-        .evidence-grid td { width: 50%; padding: 0; vertical-align: top; border: 1px solid #c5c5d3; }
-        .evidence-frame { width: 100%; }
-        .evidence-frame.centered { width: 50%; margin: 0 auto; }
+        .evidence-stack { page-break-inside: avoid; }
+        .evidence-frame { width: 100%; margin-bottom: 5px; border: 1px solid #c5c5d3; page-break-inside: avoid; }
         .evidence-image { width: 100%; height: auto; display: block; }
-        .evidence-caption { border-top: 1px solid #a9bad2; background: #f1f5fb; padding: 5px 7px; color: #263b5a; font-size: 8px; }
         .empty-evidence { color: #757682; font-size: 9px; padding: 10px; border: 1px dashed #c5c5d3; border-radius: 4px; }
         .stay-label, .stay-value { font-weight: bold; font-size: 11px; }
         .map-link { display: inline-block; margin-top: 5px; color: #00236f; font-weight: bold; text-decoration: underline; }
@@ -113,16 +110,24 @@
         .footer table { width: 100%; border-collapse: collapse; }
         .footer td:last-child { text-align: right; font-family: DejaVu Sans Mono, monospace; }
         .page-number:before { content: counter(page); }
+        .driver-summary + .driver-summary { page-break-before: always; }
+        .summary-heading { font: bold 18px Archivo, DejaVu Sans, sans-serif; color: #00236f; margin: 14px 0 8px; }
+        .summary-identity { font-size: 12px; font-weight: bold; margin-bottom: 6px; }
+        .summary-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 14px; font-size: 9px; }
+        .summary-table thead { display: table-header-group; }
+        .summary-table th { background: #eaf2ff; color: #123a75; text-align: left; font-weight: bold; }
+        .summary-table td, .summary-table th { border: 1px solid #a9bad2; padding: 7px 5px; overflow-wrap: break-word; vertical-align: top; }
+        .summary-table tr { page-break-inside: avoid; }
     </style>
 </head>
 <body>
     <div class="accent"></div>
     <div class="footer">
-        <table><tr><td>Prepared by {{ $preparedBy }}</td><td>Page <span class="page-number"></span></td></tr></table>
+        <table><tr><td>Page <span class="page-number"></span></td></tr></table>
     </div>
 
     <header class="header">
-        <table class="topline"><tr><td class="kicker">Fleet Telemetry Compliance</td><td class="report-code">{{ $reportNumber }}</td></tr></table>
+        <table class="topline"><tr><td class="report-code">{{ $reportNumber }}</td></tr></table>
         <h1 class="title">{{ $report->report_type === 'company_issued_vehicle' ? 'Company Issued Vehicle Idling & Parking Report' : 'Idling & Parking Incident Report' }}</h1>
         <p class="subtitle">{{ $dateRangeSubtitle ?? $report->report_date->format('l, F j, Y') }}</p>
         @if($report->driver_focus_name)<p class="focus-driver">Specific driver: {{ $report->driver_focus_name }}</p>@endif
@@ -130,10 +135,44 @@
 
     <table class="summary"><tr>
         <td><span class="label">Report date</span><span class="summary-value">{{ $dateRangeLabel ?? $report->report_date->format('M j, Y') }}</span></td>
-        <td><span class="label">Events</span><span class="summary-value blue">{{ $report->longIdlingRecords->count() }}</span></td>
-        <td><span class="label">Total stay time</span><span class="summary-value blue mono">{{ $totalStay }}</span></td>
+        <td><span class="label">Evidence</span><span class="summary-value blue">{{ $report->longIdlingRecords->count() }}</span></td>
         <td><span class="label">Status</span><span class="summary-value"><span class="status {{ $report->isCompleted() ? 'completed' : '' }}">{{ $report->status_label }}</span></span></td>
     </tr></table>
+
+    @foreach($driverGroups as $driverName => $driverRecords)
+        @php
+            $orderedRecords = $driverRecords->sortBy(fn ($record): string => ($record->reportingEventDate()?->format('Y-m-d') ?? '').' '.($record->telemetryEvent?->reportingStartTime()?->format('H:i:s') ?? $record->start_time ?? ''));
+        @endphp
+        <section class="driver-summary">
+            <h2 class="summary-heading">Driver Summary</h2>
+            <p class="summary-identity">{{ $driverName }} | {{ $driverRecords->pluck('device_name')->filter()->unique()->join(', ') }}</p>
+            <p class="subtitle">Dates, locations and stop durations for the events included in this report.</p>
+            <table class="summary-table">
+                <thead><tr>
+                    <th style="width:13%">Date</th><th style="width:29%">Location</th><th style="width:11%">State</th>
+                    <th style="width:15%">Start</th><th style="width:15%">End</th><th style="width:17%">Duration</th>
+                </tr></thead>
+                <tbody>
+                    @foreach($orderedRecords as $summaryRecord)
+                        <tr>
+                            <td>{{ $summaryRecord->reportingEventDate()?->format('M j, Y') ?? '-' }}</td>
+                            <td>{{ $summaryRecord->address ?: 'Location not provided' }}
+                                @if($summaryRecord->locationMapUrl())<br><a href="{{ $summaryRecord->locationMapUrl() }}" target="_blank" rel="noopener noreferrer">Open exact location</a>@endif
+                            </td>
+                            <td>{{ $summaryRecord->state ?: '-' }}</td>
+                            <td>{{ $summaryRecord->reportingStartTimeLabel() ?? '-' }}</td>
+                            <td>{{ $summaryRecord->reportingEndTimeLabel() ?? 'Ongoing' }}
+                                @if($summaryRecord->reportingEventEndDate() && $summaryRecord->reportingEventDate() && !$summaryRecord->reportingEventEndDate()->isSameDay($summaryRecord->reportingEventDate()))
+                                    <br>{{ $summaryRecord->reportingEventEndDate()->format('M j, Y') }}
+                                @endif
+                            </td>
+                            <td><strong>{{ $summaryRecord->reportingStayTime() !== null ? $durationLabel($staySeconds($summaryRecord)) : '-' }}</strong></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </section>
+    @endforeach
 
     @forelse($report->longIdlingRecords as $index => $record)
         @php
@@ -141,7 +180,7 @@
             $endDate = $record->reportingEventEndDate();
             $start = $record->reportingStartTimeLabel() ?? '-';
             $end = $record->reportingEndTimeLabel() ?? 'Ongoing';
-            $stay = $record->reportingStayTime() ?? '-';
+            $stay = $record->reportingStayTime() !== null ? $durationLabel($staySeconds($record)) : '-';
             $coordinates = $record->latitude !== null && $record->longitude !== null
                 ? number_format((float) $record->latitude, 6, '.', '').', '.number_format((float) $record->longitude, 6, '.', '')
                 : '-';
@@ -153,16 +192,16 @@
                 }
             }
             $imageCount = count($images);
-            $imageHeight = $imageCount <= 2 ? 500 : ($imageCount <= 4 ? 300 : 190);
+            $imageHeight = (int) floor(800 / max(1, $imageCount));
             $preparedImages = [];
             foreach ($images as $diskPath) {
-                $preparedImages[] = $imageForPdf($diskPath, $imageCount === 1 ? 1100 : 700, $imageHeight);
+                $preparedImages[] = $imageForPdf($diskPath, 1100, $imageHeight);
             }
         @endphp
-        <section class="event {{ $index > 0 ? 'new-page' : '' }}">
+        <section class="event new-page">
             <div class="event-intro">
             <table class="event-bar"><tr>
-                <td><h2 class="event-title">Event #{{ $index + 1 }} - {{ $record->device_name }}</h2></td>
+                <td><h2 class="event-title">Evidence #{{ $index + 1 }} - {{ $record->device_name }}</h2></td>
                 <td style="text-align:right"><span class="event-state {{ $record->state === 'Idling' ? 'idling' : '' }}">{{ $record->state ?: 'Unspecified' }}</span></td>
             </tr></table>
 
@@ -180,7 +219,7 @@
             </div>
 
             <div class="location-block">
-                <h3 class="section-title">Geolocation &amp; Visual Site Evidence <span class="section-note">{{ $imageCount }} {{ \Illuminate\Support\Str::plural('image', $imageCount) }}</span></h3>
+                <h3 class="section-title">Geolocation &amp; Visual Site Evidence</h3>
                 <div class="location"><span class="label">Location</span><div class="location-name">{{ $record->address ?: 'Location not provided' }}</div>@if($coordinates !== '-')<div class="coordinates mono">{{ $coordinates }}</div>@endif
                     @if($record->locationMapUrl())<a class="map-link" href="{{ $record->locationMapUrl() }}" target="_blank" rel="noopener noreferrer">Open exact location</a>@endif
                 </div>
@@ -188,20 +227,13 @@
             @if($preparedImages === [])
                 <div class="empty-evidence">No screenshot evidence attached to this event.</div>
             @else
-                <table class="evidence-grid"><tbody>
-                    @foreach(array_chunk($preparedImages, 2) as $rowIndex => $imageRow)
-                        <tr>
-                            @foreach($imageRow as $columnIndex => $image)
-                                <td @if(count($imageRow) === 1) colspan="2" @endif>
-                                    <div class="evidence-frame {{ count($imageRow) === 1 && $imageCount > 1 ? 'centered' : '' }}">
-                                        <img class="evidence-image" src="data:{{ $image['mime'] }};base64,{{ $image['data'] }}" alt="Evidence image {{ $rowIndex * 2 + $columnIndex + 1 }}">
-                                        <div class="evidence-caption">Image {{ $rowIndex * 2 + $columnIndex + 1 }} of {{ $imageCount }}</div>
-                                    </div>
-                                </td>
-                            @endforeach
-                        </tr>
+                <div class="evidence-stack">
+                    @foreach($preparedImages as $image)
+                        <div class="evidence-frame">
+                            <img class="evidence-image" src="data:{{ $image['mime'] }};base64,{{ $image['data'] }}" alt="Attached evidence">
+                        </div>
                     @endforeach
-                </tbody></table>
+                </div>
             @endif
         </section>
     @empty

@@ -36,7 +36,7 @@
             </a>
             <a href="{{ route('idling-parking.reports.builder', ['mode' => 'company', 'date' => $reportDate, 'end_date' => $endDate]) }}" class="rounded-2xl border p-4 shadow-sm {{ $mode === 'company' ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300' }}">
                 <span class="block text-sm font-bold">Company Issued Vehicle Report</span>
-                <span class="mt-1 block text-xs">One driver and vehicle. Stop times, geolocation, and site images are required.</span>
+                <span class="mt-1 block text-xs">One driver; each stop can use a different vehicle or device. Stop times, geolocation, and site images are required.</span>
             </a>
         </div>
     @endif
@@ -163,18 +163,28 @@
             </div>
             <div>
                 <label for="incident-vehicle" class="mb-1.5 block text-sm font-semibold text-slate-700">Vehicle or device</label>
-                <select id="incident-vehicle" wire:key="incident-vehicle-{{ $selectedVehicleId ?? 'none' }}-{{ $reportDate }}-{{ $endDate }}"
+                <select id="incident-vehicle" wire:key="incident-vehicle-{{ $selectedVehicleId ?? 'none' }}-{{ $selectedDeviceId ?? 'none' }}-{{ $reportDate }}-{{ $endDate }}"
                         wire:change="selectVehicle($event.target.value)"
-                        x-init="$nextTick(() => { if ($el.value && !$wire.get('selectedVehicleId')) $wire.selectVehicle($el.value) })"
-                        @focus="if ($el.value && !$wire.get('selectedVehicleId')) $wire.selectVehicle($el.value)"
+                        x-init="$nextTick(() => { if ($el.value && !$wire.get('selectedVehicleId') && !$wire.get('selectedDeviceId')) $wire.selectVehicle($el.value) })"
+                        @focus="if ($el.value && !$wire.get('selectedVehicleId') && !$wire.get('selectedDeviceId')) $wire.selectVehicle($el.value)"
                         class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
-                    <option value="">Select a vehicle</option>
+                    <option value="">Select a vehicle or device</option>
                     @foreach($vehicles as $vehicle)
                         <option value="{{ $vehicle->id }}" @selected($selectedVehicleId === $vehicle->id)>{{ $vehicle->equipment_code ?: $vehicle->plate_number }} · {{ $vehicle->device?->device_name ?: 'No GPS device' }}</option>
                     @endforeach
+                    @foreach($unmappedDevices as $device)
+                        <option value="device:{{ $device->id }}" @selected($selectedDeviceId === $device->id)>{{ $device->device_name }} · Unpaired TrackSolid device</option>
+                    @endforeach
                 </select>
                 <p wire:loading wire:target="selectVehicle" class="mt-1 text-xs font-semibold text-blue-700">Checking this vehicle’s recorded GPS stops...</p>
-                <p class="mt-1 text-xs text-slate-500">Change vehicles to build one report. When no stops are loaded, GPS history is checked and a vehicle row appears below.</p>
+                <p class="mt-1 text-xs text-slate-500">Choose an existing vehicle or device. Unpaired devices can be reported with manually entered stop details.</p>
+                @if($reportStatus !== 'completed')
+                    <div class="mt-3 flex flex-wrap gap-2">
+                        <input type="text" wire:model="deviceLookup" maxlength="100" autocomplete="off" placeholder="TrackSolid device name or IMEI, e.g. KBJ-9042" aria-label="TrackSolid device name or IMEI" class="min-w-48 flex-1 rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
+                        <button type="button" wire:click="syncTrackSolidDevice" wire:loading.attr="disabled" wire:target="syncTrackSolidDevice" class="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50">Sync device from TrackSolid</button>
+                    </div>
+                    @error('deviceLookup') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                @endif
             </div>
         </div>
     </section>
@@ -188,13 +198,13 @@
                     <p class="text-sm text-slate-500">Select the exact stops to include in the report.</p>
                 </div>
             </div>
-            @if($selectedVehicleId)
+            @if($selectedVehicleId || $selectedDeviceId)
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ $availableEvents->count() }} recorded events</span>
                     @if($availableEvents->isNotEmpty() && $reportStatus !== 'completed')
                         <button type="button" wire:click="loadGpsHistory" wire:loading.attr="disabled" wire:target="loadGpsHistory" class="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-50 disabled:opacity-50"><span wire:loading.remove wire:target="loadGpsHistory">Refresh GPS stops</span><span wire:loading wire:target="loadGpsHistory">Checking TrackSolid...</span></button>
                     @endif
-                    <button type="button" wire:click="addManualRow" @disabled($reportStatus === 'completed') class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50">{{ $selectedVehicleHasRow ? 'Add another manual stop' : 'Add manual row for this vehicle' }}</button>
+                    <button type="button" wire:click="addManualRow" @disabled($reportStatus === 'completed') class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50">{{ $selectedVehicleHasRow || $selectedDeviceHasRow ? 'Add another manual stop' : 'Add manual stop' }}</button>
                 </div>
             @endif
         </div>
@@ -232,11 +242,19 @@
             </div>
         @endif
 
-        @if(! $selectedVehicleId)
+        @if(! $selectedVehicleId && ! $selectedDeviceId)
             <div class="px-5 py-10 text-center sm:px-6">
                 <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 text-blue-700"><svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2m5-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg></div>
-                <p class="mt-3 text-sm font-semibold text-slate-800">Choose a vehicle to see its events</p>
+                <p class="mt-3 text-sm font-semibold text-slate-800">Choose a vehicle or device to add stops</p>
                 <p class="mt-1 text-xs text-slate-500">The list will show idling and parking stops in your date range.</p>
+            </div>
+        @elseif($selectedDeviceId)
+            <div class="px-5 py-8 text-center sm:px-6">
+                <p class="text-sm font-semibold text-slate-800">Unpaired TrackSolid device selected</p>
+                <p class="mt-1 text-xs text-slate-500">Enter the stop times, driver, location, and evidence in the manual row below. Manual entries are labelled as unverified by GPS.</p>
+                @if(! $selectedDeviceHasRow && $reportStatus !== 'completed')
+                    <button type="button" wire:click="addManualRow" class="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-800">Add manual stop</button>
+                @endif
             </div>
         @elseif($availableEvents->isEmpty())
             <div class="px-5 py-10 text-center sm:px-6">
@@ -339,6 +357,20 @@
                 <div class="grid gap-5 px-5 py-5 sm:px-6">
                     <div class="space-y-4">
                         @if(($row['source'] ?? 'gps') === 'manual')
+                            <div>
+                                <label for="manual-vehicle-device-{{ $eventId }}" class="mb-1.5 block text-sm font-semibold text-slate-700">Vehicle or device <span class="text-red-600">*</span></label>
+                                <select id="manual-vehicle-device-{{ $eventId }}" wire:key="manual-vehicle-device-{{ $eventId }}-{{ $row['vehicle_id'] ?? 'none' }}-{{ $row['device_id'] ?? 'none' }}" wire:change="changeManualRowVehicleDevice('{{ $eventId }}', $event.target.value)" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
+                                    <option value="" @selected(blank($row['vehicle_id'] ?? null) && blank($row['device_id'] ?? null))>Choose the correct vehicle or device</option>
+                                    @foreach($vehicles as $vehicle)
+                                        <option value="vehicle:{{ $vehicle->id }}" @selected((int) ($row['vehicle_id'] ?? 0) === $vehicle->id)>{{ $vehicle->equipment_code ?: $vehicle->plate_number }} · {{ $vehicle->device?->device_name ?: 'No GPS device' }}</option>
+                                    @endforeach
+                                    @foreach($unmappedDevices as $device)
+                                        <option value="device:{{ $device->id }}" @selected(blank($row['vehicle_id'] ?? null) && (int) ($row['device_id'] ?? 0) === $device->id)>{{ $device->device_name }} · Unpaired TrackSolid device</option>
+                                    @endforeach
+                                </select>
+                                <p class="mt-1 text-xs text-slate-500">Save the report to apply this correction to its PDF and Excel files.</p>
+                                @error('rows.'.$eventId.'.vehicle_device') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            </div>
                             <div class="grid gap-3 rounded-xl bg-violet-50 p-3 sm:grid-cols-3">
                                 <label class="text-xs font-semibold text-slate-700">State <span class="text-red-600">*</span>
                                     <select wire:model="rows.{{ $eventId }}.state" class="mt-1 block w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
@@ -368,7 +400,7 @@
                         <div>
                             <label for="incident-driver-{{ $eventId }}" class="mb-1.5 block text-sm font-semibold text-slate-700">Driver name <span class="text-red-600">*</span></label>
                             @if($mode !== 'standard')
-                                <input id="incident-driver-{{ $eventId }}" type="text" value="{{ $focusDriverName }}" readonly class="w-full rounded-xl border-slate-200 bg-slate-50 text-sm text-slate-700">
+                                <input id="incident-driver-{{ $eventId }}" type="text" wire:model.live.debounce.300ms="focusDriverName" maxlength="255" autocomplete="off" placeholder="Enter the driver's full name" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
                             @else
                                 <input id="incident-driver-{{ $eventId }}" type="text" wire:model="rows.{{ $eventId }}.driver_name" maxlength="255" placeholder="Driver at the time of the event" class="w-full rounded-xl border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500" @disabled($reportStatus === 'completed')>
                             @endif

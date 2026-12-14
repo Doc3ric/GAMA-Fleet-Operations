@@ -8,6 +8,7 @@ use App\Models\GpsReportRecord;
 use App\Models\MileageReconciliation;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\TrackSolidApiService;
 use App\Services\TrackSolidReportImportService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -17,6 +18,31 @@ use Tests\TestCase;
 class TrackSolidReportImportTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_syncing_new_tracksolid_device_makes_it_visible_to_the_signed_in_user(): void
+    {
+        $this->mock(TrackSolidApiService::class)
+            ->shouldReceive('getDeviceList')
+            ->once()
+            ->andReturn([[
+                'imei' => '865100000003931',
+                'deviceName' => 'KBJ-9042',
+                'mcType' => 'X3',
+                'deviceGroup' => 'Default group',
+            ]]);
+
+        $this->actingAs($this->operator)
+            ->post(route('tracksolid-reports.sync-devices-api'))
+            ->assertRedirect(route('tracksolid-reports.index'));
+
+        $this->assertDatabaseHas('devices', [
+            'imei' => '865100000003931',
+            'device_name' => 'KBJ-9042',
+            'created_by' => $this->operator->id,
+        ]);
+        $this->get(route('devices.index'))->assertSee('KBJ-9042');
+        $this->get(route('tracksolid-reports.index'))->assertSee('Sync devices from TrackSolid');
+    }
 
     protected User $admin;
 

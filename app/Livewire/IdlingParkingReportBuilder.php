@@ -12,6 +12,7 @@ use App\Models\Vehicle;
 use App\Services\IdlingParkingDetectionService;
 use App\Services\TelemetryEventLocationResolver;
 use App\Services\TrackSolidApiService;
+use App\Services\VehicleDeviceLinkService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +38,10 @@ class IdlingParkingReportBuilder extends Component
     public string $focusDriverName = '';
 
     public ?int $selectedVehicleId = null;
+
+    public ?int $selectedDeviceId = null;
+
+    public string $deviceLookup = '';
 
     public ?int $selectedEventId = null;
 
@@ -106,6 +111,7 @@ class IdlingParkingReportBuilder extends Component
         $this->locationError = null;
         $this->endDate = $this->reportDate;
         $this->selectedVehicleId = null;
+        $this->selectedDeviceId = null;
         $this->selectedEventId = null;
         $this->photos = [];
         $this->loadExistingRows();
@@ -113,17 +119,12 @@ class IdlingParkingReportBuilder extends Component
 
     public function updatedSelectedVehicleId(): void
     {
+        $this->selectedDeviceId = null;
         $this->locationFeedback = null;
         $this->locationError = null;
         $this->selectedEventId = null;
 
         if ($this->selectedVehicleId === null || $this->rows === [] || $this->reportStatus === 'completed') {
-            return;
-        }
-
-        if ($this->companyVehicleConflict($this->selectedVehicleId)) {
-            $this->locationError = 'This report already contains stops for another vehicle. Remove those stops before choosing a different vehicle.';
-
             return;
         }
 
@@ -151,11 +152,72 @@ class IdlingParkingReportBuilder extends Component
 
     public function selectVehicle(?string $vehicleId): void
     {
+        if (str_starts_with((string) $vehicleId, 'device:')) {
+            $deviceId = substr($vehicleId, 7);
+            $device = ctype_digit($deviceId) ? Device::query()
+                ->where('created_by', auth()->id())
+                ->whereNull('vehicle_id')
+                ->find((int) $deviceId) : null;
+            $this->selectedVehicleId = null;
+            $this->selectedDeviceId = $device?->id;
+            $this->selectedEventId = null;
+            $this->locationFeedback = null;
+            $this->locationError = null;
+
+            if ($device && ! collect($this->rows)->contains(fn (array $row): bool => (int) ($row['device_id'] ?? 0) === $device->id)) {
+                $this->addManualRow();
+            }
+
+            return;
+        }
+
         $this->selectedVehicleId = filled($vehicleId) && ctype_digit($vehicleId) && Vehicle::query()->whereKey((int) $vehicleId)->exists()
             ? (int) $vehicleId
             : null;
 
         $this->updatedSelectedVehicleId();
+    }
+
+    public function syncTrackSolidDevice(TrackSolidApiService $api, VehicleDeviceLinkService $linkService): void
+    {
+        if ($this->reportStatus === 'completed') {
+            return;
+        }
+
+        $this->validate(['deviceLookup' => ['required', 'string', 'min:3', 'max:100']]);
+        $lookup = preg_replace('/[^a-z0-9]/i', '', $this->deviceLookup);
+        $deviceData = collect($api->getDeviceList())->first(fn ($item): bool => is_array($item)
+            && (strcasecmp((string) ($item['imei'] ?? ''), trim($this->deviceLookup)) === 0
+                || strcasecmp((string) preg_replace('/[^a-z0-9]/i', '', (string) ($item['deviceName'] ?? '')), $lookup) === 0));
+
+        if (! is_array($deviceData) || blank($deviceData['imei'] ?? null)) {
+            $this->addError('deviceLookup', 'That device was not found in the connected TrackSolid account.');
+
+            return;
+        }
+
+        $imei = trim((string) $deviceData['imei']);
+        $device = Device::query()->where('imei', $imei)->first();
+        if ($device && $device->created_by !== auth()->id()) {
+            $this->addError('deviceLookup', 'That device belongs to another account in this system.');
+
+            return;
+        }
+
+        $device ??= new Device(['imei' => $imei, 'created_by' => auth()->id()]);
+        $device->fill([
+            'device_name' => trim((string) ($deviceData['deviceName'] ?? '')) ?: "GPS-{$imei}",
+            'model' => $deviceData['mcType'] ?? $device->model,
+            'sim' => $deviceData['sim'] ?? $device->sim,
+            'group_name' => $deviceData['deviceGroup'] ?? $device->group_name,
+        ]);
+        $device->save();
+        $linkService->linkDevice($device);
+
+        $this->deviceLookup = $device->device_name;
+        $this->selectVehicle($device->vehicle_id ? (string) $device->vehicle_id : 'device:'.$device->id);
+        $this->locationFeedback = $device->device_name.' is ready. Confirm the stop times, driver, location, and evidence below.';
+        $this->resetValidation('deviceLookup');
     }
 
     public function updatedEndDate(): void
@@ -239,12 +301,6 @@ class IdlingParkingReportBuilder extends Component
             return;
         }
 
-        if ($this->companyVehicleConflict($event->vehicle_id)) {
-            $this->addError('selectedEventId', 'This report already contains stops for another vehicle. Remove those stops first.');
-
-            return;
-        }
-
         $this->rows[$event->id] ??= $this->rowFromEvent($event);
         $this->selectedEventId = null;
         $this->resetValidation('selectedEventId');
@@ -268,15 +324,13 @@ class IdlingParkingReportBuilder extends Component
             return;
         }
 
-        $vehicle = Vehicle::with('device')->find($this->selectedVehicleId);
-        if ($vehicle === null) {
-            $this->addError('selectedEventId', 'Choose a vehicle before adding a manual row.');
-
-            return;
-        }
-
-        if ($this->companyVehicleConflict($vehicle->id)) {
-            $this->addError('selectedEventId', 'This report already contains stops for another vehicle. Remove those stops first.');
+        $vehicle = $this->selectedVehicleId ? Vehicle::with('device')->find($this->selectedVehicleId) : null;
+        $device = $vehicle?->device ?? ($this->selectedDeviceId ? Device::query()
+            ->where('created_by', auth()->id())
+            ->whereNull('vehicle_id')
+            ->find($this->selectedDeviceId) : null);
+        if ($vehicle === null && $device === null) {
+            $this->addError('selectedEventId', 'Choose a vehicle or synced TrackSolid device before adding a manual row.');
 
             return;
         }
@@ -284,9 +338,10 @@ class IdlingParkingReportBuilder extends Component
         $this->rows['manual_'.Str::ulid()] = [
             'source' => 'manual',
             'record_id' => null,
-            'vehicle_id' => $vehicle->id,
-            'device_name' => $vehicle->device?->device_name ?: ($vehicle->equipment_code ?: ($vehicle->plate_number ?: 'Vehicle #'.$vehicle->id)),
-            'plate_number' => $vehicle->plate_number,
+            'vehicle_id' => $vehicle?->id,
+            'device_id' => $device?->id,
+            'device_name' => $device?->device_name ?: ($vehicle?->equipment_code ?: ($vehicle?->plate_number ?: 'Device')),
+            'plate_number' => $vehicle?->plate_number,
             'date' => '',
             'state' => '',
             'start_at' => '',
@@ -296,7 +351,7 @@ class IdlingParkingReportBuilder extends Component
             'end_date' => null,
             'stay_time' => null,
             'is_ongoing' => false,
-            'driver_name' => $this->mode !== 'standard' ? Str::squish($this->focusDriverName) : ($vehicle->operator_driver ?: ''),
+            'driver_name' => $this->mode !== 'standard' ? Str::squish($this->focusDriverName) : ($vehicle?->operator_driver ?: ''),
             'address' => '',
             'latitude' => null,
             'longitude' => null,
@@ -305,6 +360,37 @@ class IdlingParkingReportBuilder extends Component
         ];
 
         $this->resetValidation('selectedEventId');
+    }
+
+    public function changeManualRowVehicleDevice(string $rowKey, string $selection): void
+    {
+        if ($this->reportStatus === 'completed' || ! isset($this->rows[$rowKey]) || ($this->rows[$rowKey]['source'] ?? 'gps') !== 'manual') {
+            return;
+        }
+
+        $vehicle = null;
+        $device = null;
+        if (preg_match('/^vehicle:(\d+)$/', $selection, $matches)) {
+            $vehicle = Vehicle::with('device')->find((int) $matches[1]);
+            $device = $vehicle?->device;
+        } elseif (preg_match('/^device:(\d+)$/', $selection, $matches)) {
+            $device = Device::query()
+                ->where('created_by', auth()->id())
+                ->whereNull('vehicle_id')
+                ->find((int) $matches[1]);
+        }
+
+        if ($vehicle === null && $device === null) {
+            $this->addError('rows.'.$rowKey.'.vehicle_device', 'Choose an available vehicle or synced TrackSolid device.');
+
+            return;
+        }
+
+        $this->rows[$rowKey]['vehicle_id'] = $vehicle?->id;
+        $this->rows[$rowKey]['device_id'] = $device?->id;
+        $this->rows[$rowKey]['device_name'] = $device?->device_name ?: ($vehicle?->equipment_code ?: ($vehicle?->plate_number ?: 'Device'));
+        $this->rows[$rowKey]['plate_number'] = $vehicle?->plate_number;
+        $this->resetValidation('rows.'.$rowKey.'.vehicle_device');
     }
 
     public function loadGpsHistory(TrackSolidApiService $api, IdlingParkingDetectionService $detector): void
@@ -527,7 +613,7 @@ class IdlingParkingReportBuilder extends Component
                 ->where('report_type', 'company_issued_vehicle')
                 ->first();
             foreach ($this->rows as &$row) {
-                if (($row['source'] ?? 'gps') !== 'manual' || filled($row['vehicle_id'] ?? null) || blank($row['record_id'] ?? null)) {
+                if (($row['source'] ?? 'gps') !== 'manual' || filled($row['vehicle_id'] ?? null) || filled($row['device_id'] ?? null) || blank($row['record_id'] ?? null)) {
                     continue;
                 }
 
@@ -542,7 +628,8 @@ class IdlingParkingReportBuilder extends Component
             'reportDate' => ['required', 'date_format:Y-m-d'],
             'endDate' => ['required', 'date_format:Y-m-d', 'after_or_equal:reportDate'],
             'rows' => ['required', 'array', 'min:1'],
-            'rows.*.vehicle_id' => $this->mode === 'company' ? ['required', 'integer', 'exists:vehicles,id'] : ['nullable'],
+            'rows.*.vehicle_id' => ['nullable', 'integer', 'exists:vehicles,id'],
+            'rows.*.device_id' => ['nullable', 'integer', 'exists:devices,id'],
             'rows.*.driver_name' => ['required', 'string', 'max:255'],
             'rows.*.address' => ['required', 'string', 'max:500'],
             'photos.*' => ['array', 'max:5'],
@@ -614,8 +701,8 @@ class IdlingParkingReportBuilder extends Component
             }
         }
 
-        if ($this->mode === 'company' && collect($this->rows)->pluck('vehicle_id')->unique()->count() !== 1) {
-            $manualErrors['rows'] = 'This report contains stops from multiple or unknown vehicles. Remove those rows before saving.';
+        if ($this->mode === 'company' && collect($this->rows)->contains(fn (array $row): bool => $this->rowIdentity($row) === null)) {
+            $manualErrors['rows'] = 'Choose a vehicle or device for every stop in this company report.';
         }
 
         if ($manualErrors !== []) {
@@ -704,16 +791,22 @@ class IdlingParkingReportBuilder extends Component
                     $record = $row['record_id']
                         ? $report->longIdlingRecords()->whereKey($row['record_id'])->whereNull('telemetry_event_id')->firstOrFail()
                         : new LongIdlingRecord(['report_id' => $report->id]);
-                    $vehicle = $row['record_id'] ? null : Vehicle::with('device')->findOrFail($row['vehicle_id']);
+                    $vehicle = filled($row['vehicle_id'] ?? null) ? Vehicle::with('device')->findOrFail($row['vehicle_id']) : null;
+                    $device = $vehicle?->device ?? (filled($row['device_id'] ?? null) ? Device::query()
+                        ->where('created_by', auth()->id())
+                        ->findOrFail($row['device_id']) : null);
+                    if ($vehicle === null && $device === null) {
+                        throw ValidationException::withMessages(['rows' => 'Choose a vehicle or synced TrackSolid device for each manual stop.']);
+                    }
                     $start = $this->manualDateTime($row, 'start_at');
                     $end = $this->manualDateTime($row, 'end_at');
                     $duration = (int) $start->diffInSeconds($end);
                     $record->fill([
-                        'vehicle_id' => (int) $row['vehicle_id'],
-                        'device_name' => $vehicle?->device?->device_name ?: ($vehicle?->equipment_code ?: ($vehicle?->plate_number ?: ($record->device_name ?: 'Vehicle'))),
+                        'vehicle_id' => $vehicle?->id,
+                        'device_name' => $device?->device_name ?: ($vehicle?->equipment_code ?: ($vehicle?->plate_number ?: ($record->device_name ?: 'Device'))),
                         'driver_name' => trim($row['driver_name']),
-                        'imei' => $vehicle?->device?->imei ?: ($record->imei ?: ''),
-                        'model' => $vehicle?->device?->model ?: ($vehicle?->model ?: ($record->model ?: 'Unspecified')),
+                        'imei' => $device?->imei ?: '',
+                        'model' => $device?->model ?: ($vehicle?->model ?: 'Unspecified'),
                         'state' => $row['state'],
                         'event_date' => $start->toDateString(),
                         'event_end_date' => $end->toDateString(),
@@ -792,6 +885,7 @@ class IdlingParkingReportBuilder extends Component
             'source' => 'gps',
             'record_id' => $record?->id,
             'vehicle_id' => $event->vehicle_id,
+            'device_id' => $device?->id,
             'device_name' => $device?->device_name ?: ($event->vehicle?->equipment_code ?: $event->imei),
             'plate_number' => $event->vehicle?->plate_number,
             'date' => $event->reportingStartTime()->toDateString(),
@@ -823,6 +917,7 @@ class IdlingParkingReportBuilder extends Component
                 ?? (filled($record->imei) ? Device::query()->where('imei', $record->imei)->value('vehicle_id') : null)
                 ?? Device::query()->where('device_name', $record->device_name)->value('vehicle_id')
                 ?? Vehicle::query()->where('equipment_code', $record->device_name)->orWhere('plate_number', $record->device_name)->value('id'),
+            'device_id' => filled($record->imei) ? Device::query()->where('imei', $record->imei)->where('created_by', auth()->id())->value('id') : null,
             'device_name' => $record->device_name,
             'plate_number' => null,
             'date' => $date,
@@ -849,10 +944,14 @@ class IdlingParkingReportBuilder extends Component
         return Carbon::parse($row[$field]);
     }
 
-    private function companyVehicleConflict(int $vehicleId): bool
+    /** @param array<string, mixed> $row */
+    private function rowIdentity(array $row): ?string
     {
-        return $this->mode === 'company'
-            && collect($this->rows)->contains(fn (array $row): bool => $row['vehicle_id'] !== null && (int) $row['vehicle_id'] !== $vehicleId);
+        if (filled($row['vehicle_id'] ?? null)) {
+            return 'vehicle:'.(int) $row['vehicle_id'];
+        }
+
+        return filled($row['device_id'] ?? null) ? 'device:'.(int) $row['device_id'] : null;
     }
 
     private function loadExistingRows(bool $restoreEndDate = true): void
@@ -892,6 +991,7 @@ class IdlingParkingReportBuilder extends Component
     public function render(): View
     {
         $vehicles = Vehicle::with('device')->orderBy('equipment_code')->get();
+        $unmappedDevices = Device::query()->where('created_by', auth()->id())->whereNull('vehicle_id')->orderBy('device_name')->get();
         $availableEvents = $this->selectedVehicleId
             ? TelemetryEvent::query()
                 ->where('vehicle_id', $this->selectedVehicleId)
@@ -914,8 +1014,10 @@ class IdlingParkingReportBuilder extends Component
 
         $selectedVehicleHasRow = $this->selectedVehicleId !== null
             && collect($this->rows)->contains(fn (array $row): bool => (int) ($row['vehicle_id'] ?? 0) === $this->selectedVehicleId);
+        $selectedDeviceHasRow = $this->selectedDeviceId !== null
+            && collect($this->rows)->contains(fn (array $row): bool => (int) ($row['device_id'] ?? 0) === $this->selectedDeviceId);
 
-        return view('livewire.idling-parking-report-builder', compact('vehicles', 'availableEvents', 'selectedVehicleHasRow'));
+        return view('livewire.idling-parking-report-builder', compact('vehicles', 'unmappedDevices', 'availableEvents', 'selectedVehicleHasRow', 'selectedDeviceHasRow'));
     }
 
     private function effectiveDurationSeconds(TelemetryEvent $event): int
