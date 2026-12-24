@@ -6,14 +6,14 @@ use App\Models\AdvancedItinerary;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
-use Maatwebsite\Excel\Concerns\WithColumnFormatting;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithStrictNullComparison;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWidths, WithHeadings, WithStyles, WithTitle
+class FuelPoExport implements FromCollection, WithColumnWidths, WithHeadings, WithStrictNullComparison, WithStyles, WithTitle
 {
     /**
      * @param  Builder<AdvancedItinerary>|Collection<int, AdvancedItinerary>|null  $source
@@ -33,12 +33,9 @@ class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWi
             ])->orderByDesc('itinerary_date')->orderByDesc('id')->get(),
         };
 
-        return $records->map(function (AdvancedItinerary $itinerary) {
+        return $records->values()->map(function (AdvancedItinerary $itinerary, int $index): array {
             $vehicle = $itinerary->vehicle;
-            $avgConsumption = $vehicle?->average_consumption;
             $fuelLiters = $itinerary->fuel_liters;
-
-            $checklistSymbol = $itinerary->po_checked ? '☑' : '☐';
 
             $eqpt = trim((string) ($vehicle?->equipment_code ?? ''));
             $plate = trim((string) ($vehicle?->plate_number ?? ''));
@@ -54,17 +51,26 @@ class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWi
             }
 
             return [
-                'equipment_code' => $eqptAndPlate,
-                'model' => $vehicle?->model ?? '—',
-                'driver' => $itinerary->driver_name,
-                'user' => $vehicle?->user ?? '—',
+                'number' => $index + 1,
+                'item_no' => 'NSI07142',
+                'item_description' => 'Fuel - Diesel',
+                'quantity' => $fuelLiters,
+                'discount' => 0,
+                'tax_code' => 'IVAT-ND',
+                'gross_price_after_discount' => null,
+                'total_lc' => null,
+                'unit_price' => null,
+                'warehouse' => 'CDO-MAIN',
+                'distribution_rule' => null,
                 'project_code' => $vehicle?->project_code ?? '—',
-                'destination' => $itinerary->destination_name,
+                'uom_name' => 'Liter',
+                'inventory_quantity' => $fuelLiters,
+                'uom_code' => 'Manual',
+                'consider_quantity' => 'N',
+                'blanket_agreement_no' => null,
+                'equipment_code' => $eqptAndPlate,
+                'driver' => $itinerary->driver_name,
                 'purpose_cargo' => $itinerary->purpose_cargo,
-                'distance' => number_format($itinerary->total_distance, 2).' KM',
-                'avg_consumption' => $avgConsumption !== null ? number_format($avgConsumption, 2).' KM/L' : '—',
-                'liter_for_po' => $fuelLiters !== null ? ((float) $fuelLiters == round($fuelLiters) ? number_format($fuelLiters, 0) : number_format($fuelLiters, 2)).' L' : '—',
-                'checklist' => $checklistSymbol,
             ];
         });
     }
@@ -75,17 +81,26 @@ class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWi
     public function headings(): array
     {
         return [
-            'EQPT',
-            'MODEL',
-            'DRIVER',
-            'USER',
-            'PROJECT',
-            'DESTINATION',
-            'PURPOSE / CARGO',
-            'DISTANCE',
-            'AVG CONSUMPTION',
-            'LITER FOR PO',
-            'CHECKLIST',
+            '#',
+            'Item No.',
+            'Item Description',
+            'Quantity',
+            'Discount %',
+            'Tax Code',
+            'Gross Price after Disc.',
+            'Total (LC)',
+            'Unit Price',
+            'Whse',
+            'Distr. Rule',
+            'Project',
+            'UoM Name',
+            'Qty(Inventory UoM)',
+            'UoM Code',
+            'Consider Quantity',
+            'Blanket Agreement No.',
+            'Specs / Brand',
+            'Requestor',
+            'Purpose',
         ];
     }
 
@@ -94,6 +109,8 @@ class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWi
      */
     public function styles(Worksheet $sheet): array
     {
+        $sheet->getStyle('T1:T'.$sheet->getHighestRow())->getAlignment()->setWrapText(true);
+
         return [
             1 => [
                 'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
@@ -108,26 +125,27 @@ class FuelPoExport implements FromCollection, WithColumnFormatting, WithColumnWi
     public function columnWidths(): array
     {
         return [
-            'A' => 22, // EQPT (EQPT - PLATE)
-            'B' => 18, // MODEL
-            'C' => 24, // DRIVER
-            'D' => 18, // USER
-            'E' => 18, // PROJECT
-            'F' => 30, // DESTINATION
-            'G' => 32, // PURPOSE / CARGO
-            'H' => 16, // DISTANCE
-            'I' => 20, // AVG CONSUMPTION
-            'J' => 16, // LITER FOR PO
-            'K' => 14, // CHECKLIST
+            'A' => 6,
+            'B' => 16,
+            'C' => 24,
+            'D' => 14,
+            'E' => 15,
+            'F' => 14,
+            'G' => 28,
+            'H' => 15,
+            'I' => 15,
+            'J' => 16,
+            'K' => 16,
+            'L' => 20,
+            'M' => 16,
+            'N' => 24,
+            'O' => 15,
+            'P' => 23,
+            'Q' => 28,
+            'R' => 30,
+            'S' => 30,
+            'T' => 65,
         ];
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    public function columnFormats(): array
-    {
-        return [];
     }
 
     public function title(): string

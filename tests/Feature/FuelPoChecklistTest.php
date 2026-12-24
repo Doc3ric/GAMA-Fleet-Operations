@@ -9,6 +9,7 @@ use App\Models\Location;
 use App\Models\User;
 use App\Models\Vehicle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class FuelPoChecklistTest extends TestCase
@@ -413,59 +414,64 @@ class FuelPoChecklistTest extends TestCase
         $this->assertNull($itinerary->po_checked_at);
     }
 
-    public function test_excel_export_contains_checklist_symbol_and_columns(): void
+    public function test_excel_export_uses_the_same_po_liters_in_both_sap_quantity_columns(): void
     {
         $vehicle = Vehicle::factory()->create([
             'equipment_code' => 'EX-CH-01',
             'plate_number' => 'XYZ-5678',
             'operator_driver' => 'Juan Dela Cruz',
-            'user' => 'Logistics Team',
-            'average_fuel_consumption' => 2.50,
+            'project_code' => 'PRJ-A',
         ]);
-
-        $loc = Location::factory()->create();
-
-        $itineraryChecked = AdvancedItinerary::factory()->create([
+        $checked = AdvancedItinerary::factory()->poChecked($this->purchasing)->create([
             'vehicle_id' => $vehicle->id,
-            'fuel_liters_required' => 40.00,
-            'po_checked' => true,
+            'itinerary_date' => '2026-12-24',
+            'fuel_liters_required' => 50,
         ]);
         AdvancedItineraryLeg::factory()->create([
-            'advanced_itinerary_id' => $itineraryChecked->id,
-            'destination_location_id' => $loc->id,
-            'total_distance' => 100.00,
+            'advanced_itinerary_id' => $checked->id,
+            'purpose' => 'Dec 24 - Deliver feed; Dec 25 - Collect pallets',
         ]);
 
-        $itineraryUnchecked = AdvancedItinerary::factory()->create([
-            'vehicle_id' => $vehicle->id,
-            'fuel_liters_required' => 20.00,
-            'po_checked' => false,
+        $truck = Vehicle::factory()->create([
+            'equipment_code' => 'TR-02',
+            'plate_number' => 'ABC-1234',
+            'project_code' => 'PRJ-B',
+            'average_fuel_consumption' => 2,
+        ]);
+        $unchecked = AdvancedItinerary::factory()->create([
+            'vehicle_id' => $truck->id,
+            'itinerary_date' => '2026-12-23',
+            'driver_name' => 'Ana Cruz',
         ]);
         AdvancedItineraryLeg::factory()->create([
-            'advanced_itinerary_id' => $itineraryUnchecked->id,
-            'destination_location_id' => $loc->id,
-            'total_distance' => 50.00,
+            'advanced_itinerary_id' => $unchecked->id,
+            'total_distance' => 100.5,
+            'purpose' => 'Pickup corn',
         ]);
 
-        $export = new FuelPoExport(AdvancedItinerary::query()->whereIn('id', [$itineraryChecked->id, $itineraryUnchecked->id]));
-        $rows = $export->collection();
+        $response = $this->actingAs($this->purchasing)
+            ->get(route('fuel-po.export-excel', ['ids' => [$checked->id, $unchecked->id]]))
+            ->assertDownload();
 
-        $this->assertCount(2, $rows);
-
-        $rowChecked = $rows->firstWhere('liter_for_po', '40 L');
-        $rowUnchecked = $rows->firstWhere('liter_for_po', '20 L');
-
-        $this->assertNotNull($rowChecked);
-        $this->assertNotNull($rowUnchecked);
-
-        // Check checklist symbols and combined EQPT - PLATE format
-        $this->assertEquals('☑', $rowChecked['checklist']);
-        $this->assertEquals('☐', $rowUnchecked['checklist']);
-        $this->assertEquals('EX-CH-01 - XYZ-5678', $rowChecked['equipment_code']);
-        $this->assertContains('EQPT', $export->headings());
-        $this->assertContains('PURPOSE / CARGO', $export->headings());
-        $this->assertContains('CHECKLIST', $export->headings());
-        $this->assertArrayHasKey('purpose_cargo', $rowChecked);
+        $sheet = IOFactory::load($response->getFile()->getPathname())->getActiveSheet();
+        $this->assertSame([
+            [
+                '#', 'Item No.', 'Item Description', 'Quantity', 'Discount %', 'Tax Code',
+                'Gross Price after Disc.', 'Total (LC)', 'Unit Price', 'Whse', 'Distr. Rule',
+                'Project', 'UoM Name', 'Qty(Inventory UoM)', 'UoM Code', 'Consider Quantity',
+                'Blanket Agreement No.', 'Specs / Brand', 'Requestor', 'Purpose',
+            ],
+            [
+                1, 'NSI07142', 'Fuel - Diesel', 50.0, 0, 'IVAT-ND', null, null, null, 'CDO-MAIN',
+                null, 'PRJ-A', 'Liter', 50.0, 'Manual', 'N', null, 'EX-CH-01 - XYZ-5678',
+                'Juan Dela Cruz', 'Dec 24 - Deliver feed; Dec 25 - Collect pallets',
+            ],
+            [
+                2, 'NSI07142', 'Fuel - Diesel', 51.0, 0, 'IVAT-ND', null, null, null, 'CDO-MAIN',
+                null, 'PRJ-B', 'Liter', 51.0, 'Manual', 'N', null, 'TR-02 - ABC-1234',
+                'Ana Cruz', 'Pickup corn',
+            ],
+        ], $sheet->toArray(null, false, false));
     }
 
     public function test_vehicle_master_stores_user_and_average_fuel_consumption(): void
@@ -1676,7 +1682,7 @@ class FuelPoChecklistTest extends TestCase
         // 2. Verify Excel Export
         $export = new FuelPoExport(AdvancedItinerary::query()->whereIn('id', [$itinerary->id, $itineraryFallback->id]));
         $rows = $export->collection();
-        $this->assertContains('PURPOSE / CARGO', $export->headings());
+        $this->assertContains('Purpose', $export->headings());
 
         $row1 = $rows->firstWhere('driver', 'Cargo Hauler');
         $row2 = $rows->firstWhere('driver', 'General Driver');
